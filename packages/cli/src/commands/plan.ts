@@ -1,54 +1,148 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { CliError, EXIT_CODES } from "../exit-codes.js";
 import { classifyMigrations, computePlanDigest, type SqlMigrationFile } from "../guard.js";
-import { findApp, loadManifestFile } from "../manifest.js";
-import { formatOutput, getStringFlag, type ParsedArgs } from "../output.js";
+import { type AppSpec, type FleetManifest, findDeployableApp, loadManifestFile } from "../manifest.js";
+import { assertKnownFlags, formatOutput, getStringFlag, type ParsedArgs } from "../output.js";
+import { type ApplyReceipt, defaultReceiptDir, readReceipt } from "../receipt.js";
+import {
+  type DurableObjectSnapshot,
+  diffDurableObjects,
+  loadWranglerConfig,
+  type WranglerConfig,
+} from "../wrangler-config.js";
+
+const NO_DURABLE_OBJECTS: DurableObjectSnapshot = { classes: [], migrations: [], exports: {} };
 
 export interface PlanContext {
   readonly commitSha: string;
   readonly cleanTree: boolean;
+  /** Migrations not covered by the last receipt; these are what the release would run. */
   readonly sqlFiles: readonly SqlMigrationFile[];
+  /** Every migration file with its content hash. */
+  readonly migrations: readonly { readonly name: string; readonly sha256: string }[];
+  readonly wranglerConfigDigest: string | null;
   readonly wranglerConfigDiff: string;
+  readonly durableObjects: DurableObjectSnapshot;
+  /** Inputs that could not be inspected; any entry makes the release one-way. */
+  readonly unknownReasons: readonly string[];
 }
 
-function defaultPlanContext(): PlanContext {
-  let commitSha = "0000000000000000000000000000000000000000";
-  let cleanTree = false;
+/** App directories are relative to the manifest, not to the current directory. */
+export function resolveAppDir(manifestPath: string, app: AppSpec): string {
+  return resolve(dirname(resolve(manifestPath)), app.dir ?? ".");
+}
+
+function readGitState(cwd: string): { commitSha: string; cleanTree: boolean } {
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   try {
-    commitSha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-    const status = execFileSync("git", ["status", "--porcelain"], { encoding: "utf8" }).trim();
-    cleanTree = status.length === 0;
+    return { commitSha: git("rev-parse", "HEAD"), cleanTree: git("status", "--porcelain") === "" };
   } catch {
-    cleanTree = false;
+    return { commitSha: "0000000000000000000000000000000000000000", cleanTree: false };
   }
-  return { commitSha, cleanTree, sqlFiles: [], wranglerConfigDiff: "" };
 }
 
-export function buildPlan(manifestPath: string, appId: string, context: PlanContext = defaultPlanContext()) {
+function sha256(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+function readMigrations(
+  app: AppSpec,
+  appDir: string,
+  config: WranglerConfig | null,
+  receipt: ApplyReceipt | null,
+): Pick<PlanContext, "sqlFiles" | "migrations" | "unknownReasons"> {
+  if (!app.hasD1) return { sqlFiles: [], migrations: [], unknownReasons: [] };
+
+  const unknownReasons: string[] = [];
+  const binding = config?.d1Databases.find((db) => db.database_name === app.d1DatabaseName);
+  if (binding?.migrations_pattern !== undefined) {
+    unknownReasons.push("custom D1 migrations_pattern is not inspected");
+  }
+  const customDir = binding?.migrations_dir;
+  const dir = resolve(appDir, typeof customDir === "string" ? customDir : "migrations");
+
+  let files: SqlMigrationFile[];
+  try {
+    files = readdirSync(dir)
+      .filter((name) => name.endsWith(".sql"))
+      .sort()
+      .map((name) => ({ name, content: readFileSync(join(dir, name), "utf8") }));
+  } catch {
+    return {
+      sqlFiles: [],
+      migrations: [],
+      unknownReasons: [...unknownReasons, `D1 migrations directory is missing or unreadable: ${dir}`],
+    };
+  }
+
+  const migrations = files.map(({ name, content }) => ({ name, sha256: sha256(content) }));
+  const current = new Map(migrations.map(({ name, sha256: hash }) => [name, hash]));
+  const applied = receipt && receipt.d1DatabaseName === app.d1DatabaseName ? receipt.migrations : [];
+  for (const { name, sha256: hash } of applied) {
+    if (current.get(name) !== hash) {
+      unknownReasons.push(`applied migration ${name} was changed or removed since the last receipt`);
+    }
+  }
+  const appliedNames = new Set(applied.map(({ name }) => name));
+  return { sqlFiles: files.filter(({ name }) => !appliedNames.has(name)), migrations, unknownReasons };
+}
+
+/** Reads everything a plan depends on from Git, the app directory, and the last receipt. */
+export function collectPlanContext(
+  manifestPath: string,
+  app: AppSpec,
+  manifest: FleetManifest,
+  receiptDir = defaultReceiptDir(manifestPath),
+): PlanContext {
+  const appDir = resolveAppDir(manifestPath, app);
+  const receipt = readReceipt(receiptDir, app, manifest);
+  const config = loadWranglerConfig(appDir);
+  const durableObjects = config?.durableObjects ?? NO_DURABLE_OBJECTS;
+  const { sqlFiles, migrations, unknownReasons } = readMigrations(app, appDir, config, receipt);
+
+  return {
+    ...readGitState(dirname(resolve(manifestPath))),
+    sqlFiles,
+    migrations,
+    wranglerConfigDigest: config?.sha256 ?? null,
+    wranglerConfigDiff: diffDurableObjects(receipt?.wranglerConfig ?? null, durableObjects),
+    durableObjects,
+    unknownReasons: config ? unknownReasons : [...unknownReasons, `no Wrangler config found in ${appDir}`],
+  };
+}
+
+export function buildPlan(manifestPath: string, appId: string, context?: PlanContext) {
   const manifest = loadManifestFile(manifestPath);
-  const app = findApp(manifest, appId);
-  const migration = classifyMigrations(context.sqlFiles, context.wranglerConfigDiff);
-  const pendingMigrations = context.sqlFiles.map((f) => f.name).sort();
+  const app = findDeployableApp(manifest, appId);
+  const inputs = context ?? collectPlanContext(manifestPath, app, manifest);
+  const migration = classifyMigrations(inputs.sqlFiles, inputs.wranglerConfigDiff, inputs.unknownReasons);
+  const pendingMigrations = inputs.sqlFiles.map((f) => f.name).sort();
   const workerName = app.workerName ?? app.id;
   const accessAud = app.accessAud ?? "";
 
   const planDigest = computePlanDigest({
-    commitSha: context.commitSha,
-    cleanTree: context.cleanTree,
+    commitSha: inputs.commitSha,
+    cleanTree: inputs.cleanTree,
     accountId: manifest.accountId,
     appId: app.id,
     workerName,
     hostname: app.hostname,
     accessAud,
     pendingMigrations,
+    migrationDigests: Object.fromEntries(inputs.migrations.map(({ name, sha256: hash }) => [name, hash])),
+    wranglerConfigDigest: inputs.wranglerConfigDigest,
     migrationRisk: migration.risk,
   });
 
   return {
     ok: true,
     planDigest,
-    commitSha: context.commitSha,
-    cleanTree: context.cleanTree,
+    commitSha: inputs.commitSha,
+    cleanTree: inputs.cleanTree,
     accountId: manifest.accountId,
     mode: manifest.mode,
     appId: app.id,
@@ -62,6 +156,7 @@ export function buildPlan(manifestPath: string, appId: string, context: PlanCont
 }
 
 export function runPlan(args: ParsedArgs): { exitCode: number; stdout: string } {
+  assertKnownFlags(args, ["app"]);
   const manifestPath = args.positionals[0];
   const appId = getStringFlag(args, "app");
   if (!manifestPath || !appId) {
@@ -78,6 +173,7 @@ export function runPlan(args: ParsedArgs): { exitCode: number; stdout: string } 
     stdout: formatOutput(args.output, plan, [
       `PLAN   ${plan.appId} (${plan.hostname})`,
       `  digest:    ${plan.planDigest}`,
+      `  account:   ${plan.accountId}`,
       `  commit:    ${plan.commitSha} (clean=${plan.cleanTree})`,
       `  migration: ${plan.migrationRisk}${plan.migrationReasons.length ? ` (${plan.migrationReasons.join("; ")})` : ""}`,
     ]),

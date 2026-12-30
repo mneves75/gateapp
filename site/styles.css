@@ -165,6 +165,10 @@ h1 {
   color: var(--muted);
 }
 
+.body-copy + .body-copy {
+  margin-top: 16px;
+}
+
 code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.9em;

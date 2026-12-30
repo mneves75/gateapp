@@ -10,7 +10,8 @@ export interface LocalAccessIssuer {
   readonly defaultAud: string;
   signHumanJwt(options?: {
     email?: string;
-    sub?: string;
+    /** Pass null to sign a token without a subject. */
+    sub?: string | null;
     aud?: string;
     iss?: string;
     iat?: number;
@@ -98,7 +99,8 @@ export async function createLocalAccessIssuer(
   async function signHumanJwt(
     claims: {
       email?: string;
-      sub?: string;
+      /** Pass null to sign a token without a subject. */
+      sub?: string | null;
       aud?: string;
       iss?: string;
       iat?: number;
@@ -114,7 +116,7 @@ export async function createLocalAccessIssuer(
     const payload: Record<string, unknown> = {
       ...claims.extraClaims,
       email: claims.email ?? "operator@acme.example.com",
-      sub: claims.sub ?? "user-123",
+      sub: claims.sub === null ? undefined : (claims.sub ?? "user-123"),
     };
     if (claims.type !== undefined) payload.type = claims.type;
     else payload.type = "app";

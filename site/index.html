@@ -6,7 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'">
   <meta name="color-scheme" content="light dark">
   <title>appsgate — Fail-closed Cloudflare Access kit &amp; fleet CLI</title>
-  <meta name="description" content="Independent MIT kit for isolated Cloudflare Workers, strict RS256 Access JWT verification, drift detection, and formally verified fleet releases.">
+  <meta name="description" content="Independent MIT kit for isolated Cloudflare Workers, strict RS256 Access JWT verification, drift detection, and guarded fleet releases.">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -26,7 +26,7 @@
       <p class="eyebrow">Independent MIT Toolkit · Zero Trackers</p>
       <h1>Isolate every Cloudflare app. Verify every Access JWT inside the Worker.</h1>
       <p class="lead">
-        <code>appsgate</code> replaces fragile centralized auth gateways with a small fail-closed verification kit, a fleet manifest CLI, and executable formal models verified before every release.
+        <code>appsgate</code> replaces fragile centralized auth gateways with a small fail-closed verification kit, a fleet manifest CLI, and model-checked state machines for release and setup ordering.
       </p>
       <div class="actions">
         <pre class="install"><code>pnpm add @appsgate/gate &amp;&amp; pnpm add -D appsgate</code></pre>
@@ -67,9 +67,10 @@
       <h2>Fleet CLI surface</h2>
       <pre class="code-block"><code>appsgate validate appsgate.fleet.json --output json
 appsgate plan appsgate.fleet.json --app portal --output json
-appsgate apply appsgate.fleet.json --app portal --plan-digest &lt;sha256&gt;
-appsgate doctor appsgate.fleet.json --output json
-appsgate rollback appsgate.fleet.json --app portal --to &lt;version&gt;
+appsgate apply appsgate.fleet.json --app portal --digest &lt;sha256&gt; --account &lt;accountId&gt; --dry-run
+appsgate apply appsgate.fleet.json --app portal --digest &lt;sha256&gt; --account &lt;accountId&gt;
+appsgate doctor appsgate.fleet.json --live --output json
+appsgate rollback appsgate.fleet.json --app portal --dry-run
 appsgate new --kind gated-static --id handbook --name "Handbook" --hostname handbook.acme.example.com --out ./apps/handbook
 appsgate hub build appsgate.fleet.json --out ./dist/hub --lang en-US</code></pre>
     </section>
@@ -77,7 +78,10 @@ appsgate hub build appsgate.fleet.json --out ./dist/hub --lang en-US</code></pre
     <section id="architecture" class="section">
       <h2>Verified by code, not slides</h2>
       <p class="body-copy">
-        Pure TypeScript state machines in <code>formal/release-lifecycle.ts</code> and <code>formal/setup-ownership.ts</code> are imported directly by the CLI, exhaustively checked with <code>everystate</code> and <code>tla-ts</code>, and paired with negative-control bug replays. Runtime guards are tested against real <code>workerd</code> and mutated with <code>scripts/mutate.mjs</code>.
+        Pure TypeScript state machines in <code>formal/release-lifecycle.ts</code> and <code>formal/setup-ownership.ts</code> are imported directly by the CLI, checked with <code>everystate</code> and <code>tla-ts</code>, and paired with negative-control bug replays. Runtime guards are tested against real <code>workerd</code> and mutated with <code>scripts/mutate.mjs</code>.
+      </p>
+      <p class="body-copy">
+        The formal models cover state-machine transitions and invariants over a finite state space. They are not an exhaustive proof of external Cloudflare APIs, Wrangler, or the code that calls them.
       </p>
     </section>
   </main>

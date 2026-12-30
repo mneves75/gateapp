@@ -9,8 +9,9 @@ Automated deployment pipelines can accidentally apply stale plans, deploy across
 
 ## Decision
 
-- Bind `apply` to a canonical key-sorted JSON SHA-256 plan digest computed from commit SHA, clean-tree status, account ID, app ID, worker name, hostname, Access AUD, sorted pending migrations, and migration risk.
-- Classify destructive SQL (`DROP TABLE`, `DROP COLUMN`, `ALTER ... RENAME`, `DELETE FROM`) as `one-way-sql` and Durable Object class removals/renames as `one-way-do`, blocking deploy and rollback unless explicitly overridden (`--allow-one-way` on deploy; never auto-rollback across one-way).
+- Bind `apply` to a canonical key-sorted JSON SHA-256 plan digest computed from commit SHA, clean-tree status, account ID, app ID, worker name, hostname, Access AUD, sorted pending migrations, the content hash of every migration file, the Wrangler config hash, and migration risk.
+- Classify SQL by allowlist: any statement that is not provably additive is `one-way-sql`. Durable Object class removals, renames, and transfers are `one-way-do`, and inputs that cannot be inspected are `one-way-unknown`. All three block deploy without `--allow-one-way`, and no flag lets a rollback cross them.
+- Take the rollback target and its migration risk only from the app's receipt, and only while the receipt describes the live version.
 - Capture a D1 Time-Travel bookmark before deploy, but NEVER automatically restore D1 on smoke failure; roll back Worker code only.
 
 ## Consequences

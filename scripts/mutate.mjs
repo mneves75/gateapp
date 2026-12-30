@@ -1,267 +1,196 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+/**
+ * Mutation checks for security-critical guards.
+ *
+ * 1. Every targeted test file must pass unmutated, or the run aborts.
+ * 2. The runner must classify three control mutants correctly (survivor, syntax error, killed).
+ * 3. Every mutant must make at least one previously passing test fail. A timeout, a module that does
+ *    not compile, or a crashed runner is INVALID, never KILLED.
+ *
+ * Mutants are applied in memory by vitest.mutant.config.mjs, so an interrupted run cannot leave a
+ * mutated source file behind.
+ */
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { MUTATIONS } from "./mutations.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const VITEST = join(ROOT, "node_modules", ".bin", "vitest");
+const VITEST = join(ROOT, "node_modules", "vitest", "vitest.mjs");
+const CONFIG = join(ROOT, "scripts", "vitest.mutant.config.mjs");
+const CONCURRENCY = Number(process.env.APPSGATE_MUTATE_CONCURRENCY ?? 6);
+const TIMEOUT_MS = 90_000;
+/** Failures that show the mutant broke the program instead of a test noticing wrong behavior. */
+const NOT_A_KILL = /SyntaxError|ReferenceError|Transform failed|Failed to load|Cannot find module|timed out/i;
 
 /**
- * Targeted mutation anchors across security-critical verification, config, guard, and drift logic.
- * Every mutation MUST cause its targeted test file to fail (exit code !== 0).
+ * Classifies one mutated run against the baseline of the same test file.
+ * `run` is { timedOut, exitCode, report } with report = Vitest's JSON report or null.
  */
-const MUTATIONS = [
-  // packages/gate/src/config.ts
-  [
-    "config allows missing aud check",
-    "packages/gate/src/config.ts",
-    "if (!teamUrlInput || !aud || !VALID_AUD.test(aud)) return null;",
-    "if (!teamUrlInput) return null;",
-    "test/gate.unit.test.ts",
-  ],
-  [
-    "config skips forbidden URL syntax check",
-    "packages/gate/src/config.ts",
-    "if (hasForbiddenUrlSyntax(teamUrlInput)) return null;",
-    "if (false) return null;",
-    "test/gate.unit.test.ts",
-  ],
-  [
-    "config allows non-empty pathname",
-    "packages/gate/src/config.ts",
-    'if (parsed.pathname !== "/") return null;',
-    "if (false) return null;",
-    "test/gate.unit.test.ts",
-  ],
-  [
-    "config allows arbitrary https domain",
-    "packages/gate/src/config.ts",
-    "if (!CLOUDFLARE_ACCESS_HOST.test(lowerHost)) return null;",
-    "if (false) return null;",
-    "test/gate.unit.test.ts",
-  ],
-  [
-    "config allows loopback teamUrl on non-loopback host",
-    "packages/gate/src/config.ts",
-    "if (!isLoopbackHost(requestHost)) return null;",
-    "if (false) return null;",
-    "test/gate.unit.test.ts",
-  ],
-  [
-    "config allows https port override",
-    "packages/gate/src/config.ts",
-    'if (parsed.port !== "") return null;',
-    "if (false) return null;",
-    "test/gate.unit.test.ts",
-  ],
-  [
-    "config allows non-loopback http teamUrl on loopback host",
-    "packages/gate/src/config.ts",
-    "if (!isLoopbackHost(parsed.host)) return null;",
-    "if (false) return null;",
-    "test/gate.unit.test.ts",
-  ],
+export function classifyRun(run, baselineTotal) {
+  if (run.timedOut) return { verdict: "INVALID", reason: "timed out" };
+  if (!run.report) return { verdict: "INVALID", reason: `no Vitest report (exit ${run.exitCode})` };
 
-  // packages/gate/src/access.ts
-  [
-    "access drops MAX_JWT_BYTES cap",
-    "packages/gate/src/access.ts",
-    "if (!token || token.length > MAX_JWT_BYTES || encoder.encode(token).byteLength > MAX_JWT_BYTES) {\n    return null;\n  }",
-    "if (!token) {\n    return null;\n  }",
-    "test/gate.unit.test.ts",
-  ],
-  [
-    "access allows non-RS256 algorithm",
-    "packages/gate/src/access.ts",
-    'algorithms: ["RS256"],\n      requiredClaims: ["exp", "email"],',
-    'requiredClaims: ["exp", "email"],',
-    "test/gate.unit.test.ts",
-  ],
-  [
-    "access skips audience check on human JWT",
-    "packages/gate/src/access.ts",
-    'audience: config.aud,\n      algorithms: ["RS256"],\n      requiredClaims: ["exp", "email"],',
-    'algorithms: ["RS256"],\n      requiredClaims: ["exp", "email"],',
-    "test/gate.unit.test.ts",
-  ],
-  [
-    "access skips issuer check on human JWT",
-    "packages/gate/src/access.ts",
-    'issuer: config.teamUrl,\n      audience: config.aud,\n      algorithms: ["RS256"],\n      requiredClaims: ["exp", "email"],',
-    'audience: config.aud,\n      algorithms: ["RS256"],\n      requiredClaims: ["exp", "email"],',
-    "test/gate.unit.test.ts",
-  ],
-  [
-    "access accepts non-app type claim",
-    "packages/gate/src/access.ts",
-    'if (payload.type !== undefined && payload.type !== "app") return null;',
-    "if (false) return null;",
-    "test/gate.unit.test.ts",
-  ],
-  [
-    "access uses Unicode-wide toLowerCase",
-    "packages/gate/src/access.ts",
-    'return raw.replace(/^[ \\t]+|[ \\t]+$/g, "").replace(/[A-Z]/g, (c) => c.toLowerCase());',
-    "return raw.trim().toLowerCase();",
-    "test/gate.unit.test.ts",
-  ],
-  [
-    "access drops exact domain match in allowlist",
-    "packages/gate/src/access.ts",
-    "if (domain === cleanDomain) {",
-    "if (domain.endsWith(cleanDomain)) {",
-    "test/gate.unit.test.ts",
-  ],
-  [
-    "access skips multiple-@ check",
-    "packages/gate/src/access.ts",
-    'if (at <= 0 || at !== email.lastIndexOf("@")) return false;',
-    "if (at <= 0) return false;",
-    "test/gate.unit.test.ts",
-  ],
-  [
-    "service token skips common_name allowlist",
-    "packages/gate/src/access.ts",
-    "if (allowed.size === 0 || !allowed.has(commonName)) {",
-    "if (false) {",
-    "test/gate.unit.test.ts",
-  ],
-  [
-    "service token skips type check",
-    "packages/gate/src/access.ts",
-    'if (payload.type !== undefined && payload.type !== "app") {\n      return { status: "invalid" };\n    }',
-    'if (false) {\n      return { status: "invalid" };\n    }',
-    "test/gate.unit.test.ts",
-  ],
-
-  // packages/cli/src/guard.ts
-  [
-    "guard allows multi-account token",
-    "packages/cli/src/guard.ts",
-    "if (record.result.length !== 1) {",
-    "if (record.result.length < 1) {",
-    "test/cli.test.ts",
-  ],
-  [
-    "guard skips token accountId equality",
-    "packages/cli/src/guard.ts",
-    "if (id !== expectedAccountId.toLowerCase()) {",
-    "if (false) {",
-    "test/cli.test.ts",
-  ],
-  [
-    "guard allows non-self_hosted Access app",
-    "packages/cli/src/guard.ts",
-    'if (liveApp.type !== "self_hosted") {',
-    "if (false) {",
-    "test/cli.test.ts",
-  ],
-  [
-    "guard skips Access AUD equality",
-    "packages/cli/src/guard.ts",
-    "if (!appSpec.accessAud || liveApp.aud !== appSpec.accessAud) {",
-    "if (false) {",
-    "test/cli.test.ts",
-  ],
-  [
-    "guard allows everyone Access rule",
-    "packages/cli/src/guard.ts",
-    'if (keys.includes("everyone")) {',
-    "if (false) {",
-    "test/cli.test.ts",
-  ],
-  [
-    "guard allows undeclared non_identity policy",
-    "packages/cli/src/guard.ts",
-    "if (nonIdentityPolicies.length > 0 && declaredServicePolicies.length === 0) {",
-    "if (false) {",
-    "test/cli.test.ts",
-  ],
-  [
-    "guard ignores DROP TABLE classification",
-    "packages/cli/src/guard.ts",
-    '{ pattern: /\\bDROP\\s+TABLE\\b/i, label: "DROP TABLE" },',
-    "",
-    "test/cli.test.ts",
-  ],
-  [
-    "guard ignores deleted_classes DO classification",
-    "packages/cli/src/guard.ts",
-    '{ pattern: /["\']?deleted_classes["\']?\\s*:/i, label: "Durable Object deleted_classes" },',
-    "",
-    "test/cli.test.ts",
-  ],
-
-  // packages/cli/src/drift.ts
-  [
-    "drift ignores anonymous 200 bypass",
-    "packages/cli/src/drift.ts",
-    "if (liveState.anonymousProbeStatus === 200) {",
-    "if (false) {",
-    "test/cli.test.ts",
-  ],
-  [
-    "drift ignores workers_dev enabled in custom-domain mode",
-    "packages/cli/src/drift.ts",
-    'if (fleet.mode === "custom-domain" && liveState.workersDevEnabled === true) {',
-    "if (false) {",
-    "test/cli.test.ts",
-  ],
-  [
-    "drift ignores preview_urls enabled",
-    "packages/cli/src/drift.ts",
-    "if (liveState.previewUrlsEnabled === true) {",
-    "if (false) {",
-    "test/cli.test.ts",
-  ],
-  [
-    "drift ignores stale gate version",
-    "packages/cli/src/drift.ts",
-    "if (compareSemver(liveState.gateVersion, requiredGate) < 0) {",
-    "if (false) {",
-    "test/cli.test.ts",
-  ],
-];
-
-let killed = 0;
-let survived = 0;
-let skipped = 0;
-
-for (const [label, relFile, target, replacement, testFile] of MUTATIONS) {
-  const absFile = join(ROOT, relFile);
-  const original = readFileSync(absFile, "utf8");
-  const occurrences = original.split(target).length - 1;
-  if (occurrences !== 1) {
-    process.stderr.write(
-      `ANCHOR_ERROR [${label}] expected 1 occurrence in ${relFile}, found ${occurrences}\n`,
-    );
-    skipped += 1;
-    continue;
+  const tests = run.report.testResults.flatMap((file) => file.assertionResults);
+  if (tests.length !== baselineTotal) {
+    const detail = run.report.testResults.map((file) => file.message).find(Boolean) ?? "";
+    return {
+      verdict: "INVALID",
+      reason: `ran ${tests.length} of ${baselineTotal} tests ${detail.split("\n")[0]}`,
+    };
   }
-
-  const mutated = original.replace(target, replacement);
-  try {
-    writeFileSync(absFile, mutated, "utf8");
-    const res = spawnSync(VITEST, ["run", testFile], {
-      cwd: ROOT,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: 30_000,
-    });
-    if (res.status !== 0) {
-      killed += 1;
-      process.stdout.write(`KILLED   ${label}\n`);
-    } else {
-      survived += 1;
-      process.stderr.write(`SURVIVED ${label} (${relFile} -> ${testFile})\n`);
-    }
-  } finally {
-    writeFileSync(absFile, original, "utf8");
+  const failed = tests.filter((test) => test.status === "failed");
+  if (failed.length === 0) {
+    return run.exitCode === 0
+      ? { verdict: "SURVIVED", reason: "every test passed" }
+      : { verdict: "INVALID", reason: `exit ${run.exitCode} without a failed test` };
   }
+  const genuine = failed.find((test) => !NOT_A_KILL.test((test.failureMessages[0] ?? "").split("\n")[0]));
+  if (run.exitCode !== 1 || !genuine) {
+    return { verdict: "INVALID", reason: (failed[0].failureMessages[0] ?? "").split("\n")[0] };
+  }
+  return { verdict: "KILLED", reason: genuine.fullName };
 }
 
-process.stdout.write(
-  `\nMutation summary: ${killed} killed, ${survived} survived, ${skipped} anchor errors (${MUTATIONS.length} total)\n`,
-);
-process.exit(survived === 0 && skipped === 0 ? 0 : 1);
+/** Running Vitest processes and the temp directory each one reports into. */
+const children = new Map();
+
+function runVitest(testFile, mutant) {
+  const dir = mkdtempSync(join(tmpdir(), "appsgate-mutant-"));
+  const reportPath = join(dir, "report.json");
+  const args = [VITEST, "run", testFile, "--config", CONFIG, "--reporter=json", `--outputFile=${reportPath}`];
+  return new Promise((done) => {
+    const child = spawn(process.execPath, args, {
+      cwd: ROOT,
+      env: { ...process.env, APPSGATE_MUTANT: JSON.stringify(mutant) },
+      stdio: "ignore",
+    });
+    children.set(child, dir);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, TIMEOUT_MS);
+    child.once("close", (exitCode) => {
+      clearTimeout(timer);
+      children.delete(child);
+      let report = null;
+      try {
+        report = JSON.parse(readFileSync(reportPath, "utf8"));
+      } catch {
+        // A missing or truncated report is classified as INVALID.
+      }
+      rmSync(dir, { recursive: true, force: true });
+      done({ timedOut, exitCode, report });
+    });
+  });
+}
+
+async function mapLimited(items, run) {
+  const results = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      results[index] = await run(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, CONCURRENCY) }, worker));
+  return results;
+}
+
+/** Mutants with a known verdict, so a runner that calls everything KILLED cannot pass. */
+const CONTROLS = [
+  {
+    expected: "SURVIVED",
+    mutant: {
+      file: "packages/gate/src/config.ts",
+      target: "const VALID_AUD =",
+      replacement: "/* no behavior change */ const VALID_AUD =",
+    },
+  },
+  {
+    expected: "INVALID",
+    mutant: {
+      file: "packages/gate/src/config.ts",
+      target: "const VALID_AUD =",
+      replacement: "const = VALID_AUD (",
+    },
+  },
+  {
+    expected: "KILLED",
+    mutant: {
+      file: "packages/gate/src/config.ts",
+      target: "const VALID_AUD = /^[\\x21-\\x7e]+$/;",
+      replacement: "const VALID_AUD = /^$/;",
+    },
+  },
+];
+const CONTROL_TEST = "test/gate.unit.test.ts";
+
+async function main() {
+  const testFiles = [...new Set([CONTROL_TEST, ...MUTATIONS.map((m) => m.test)])];
+  const baselines = new Map();
+  await mapLimited(testFiles, async (testFile) => {
+    const run = await runVitest(testFile, null);
+    const tests = run.report?.testResults.flatMap((file) => file.assertionResults) ?? [];
+    const passed = !run.timedOut && run.exitCode === 0 && tests.length > 0;
+    if (passed && tests.every((test) => test.status === "passed")) baselines.set(testFile, tests.length);
+  });
+  for (const testFile of testFiles) {
+    const total = baselines.get(testFile);
+    process.stdout.write(
+      total ? `BASELINE PASS ${testFile} (${total} tests)\n` : `BASELINE FAIL ${testFile}\n`,
+    );
+  }
+  if (baselines.size !== testFiles.length) {
+    process.stderr.write("\nAborted: the unmutated test suite must pass before mutants mean anything.\n");
+    return 1;
+  }
+
+  const controls = await mapLimited(CONTROLS, async ({ expected, mutant }) => {
+    const { verdict, reason } = classifyRun(
+      await runVitest(CONTROL_TEST, mutant),
+      baselines.get(CONTROL_TEST),
+    );
+    process.stdout.write(`CONTROL  expected ${expected}, got ${verdict} (${reason})\n`);
+    return verdict === expected;
+  });
+  if (controls.includes(false)) {
+    process.stderr.write("\nAborted: the runner misclassified a control mutant.\n");
+    return 1;
+  }
+
+  const counts = { KILLED: 0, SURVIVED: 0, INVALID: 0, ANCHOR_ERROR: 0 };
+  await mapLimited(MUTATIONS, async ({ label, test, ...mutant }) => {
+    const anchors = readFileSync(join(ROOT, mutant.file), "utf8").split(mutant.target).length - 1;
+    const { verdict, reason } =
+      anchors === 1
+        ? classifyRun(await runVitest(test, mutant), baselines.get(test))
+        : { verdict: "ANCHOR_ERROR", reason: `expected 1 occurrence in ${mutant.file}, found ${anchors}` };
+    counts[verdict] += 1;
+    const line = `${verdict.padEnd(8)} ${label} <- ${reason}\n`;
+    (verdict === "KILLED" ? process.stdout : process.stderr).write(line);
+  });
+
+  process.stdout.write(
+    `\nMutation summary: ${counts.KILLED} killed, ${counts.SURVIVED} survived, ${counts.INVALID} invalid, ${counts.ANCHOR_ERROR} anchor errors (${MUTATIONS.length} total)\n`,
+  );
+  return counts.KILLED === MUTATIONS.length ? 0 : 1;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.once(signal, () => {
+      for (const [child, dir] of children) {
+        child.kill("SIGKILL");
+        rmSync(dir, { recursive: true, force: true });
+      }
+      process.exit(signal === "SIGINT" ? 130 : 143);
+    });
+  }
+  process.exitCode = await main();
+}

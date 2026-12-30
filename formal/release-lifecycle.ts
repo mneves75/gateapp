@@ -9,7 +9,7 @@ export type ReleasePhase =
   | "rolled_back"
   | "aborted";
 
-export type MigrationRisk = "none" | "additive" | "one-way-do" | "one-way-sql";
+export type MigrationRisk = "none" | "additive" | "one-way-do" | "one-way-sql" | "one-way-unknown";
 
 export interface ReleaseState {
   phase: ReleasePhase;
@@ -25,6 +25,8 @@ export interface ReleaseState {
   deployedVersion: string | null;
   receiptWritten: boolean;
   smokePassed: boolean;
+  /** History variable written by the rollback transition itself, so a weakened guard is observable. */
+  rollbackCrossedOneWay: boolean;
 }
 
 export type ReleaseEvent =
@@ -64,11 +66,12 @@ export function initialReleaseState(options: {
     deployedVersion: null,
     receiptWritten: false,
     smokePassed: false,
+    rollbackCrossedOneWay: false,
   };
 }
 
 export function isOneWayRisk(risk: MigrationRisk): boolean {
-  return risk === "one-way-do" || risk === "one-way-sql";
+  return risk === "one-way-do" || risk === "one-way-sql" || risk === "one-way-unknown";
 }
 
 export function transitionRelease(state: ReleaseState, event: ReleaseEvent): ReleaseTransitionResult {
@@ -203,7 +206,7 @@ export function transitionRelease(state: ReleaseState, event: ReleaseEvent): Rel
       if (event.crossesOneWay || isOneWayRisk(state.migrationRisk)) {
         return {
           ok: false,
-          reason: "rollback cannot cross a one-way DO or SQL migration",
+          reason: `rollback cannot cross a one-way migration (${state.migrationRisk})`,
           state,
         };
       }
@@ -215,6 +218,7 @@ export function transitionRelease(state: ReleaseState, event: ReleaseEvent): Rel
           deployedVersion: event.targetVersion,
           d1Restored: false,
           receiptWritten: false,
+          rollbackCrossedOneWay: event.crossesOneWay || isOneWayRisk(state.migrationRisk),
         },
       };
   }
@@ -237,6 +241,9 @@ export function checkReleaseInvariants(state: ReleaseState): string[] {
   }
   if (state.d1Restored) {
     violations.push("NeverAutoRestoreD1");
+  }
+  if (state.rollbackCrossedOneWay) {
+    violations.push("RollbackNeverCrossesOneWay");
   }
   if (state.phase === "verified" && (!state.deployedVersion || !state.receiptWritten)) {
     violations.push("VerifiedVersionHasReceipt");

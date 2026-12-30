@@ -25,7 +25,7 @@ Centralizing dozens of internal apps behind a single reverse-proxy Worker create
 ```sh
 pnpm install
 pnpm run check
-node packages/cli/dist/bin.js validate examples/acme-client/appsgate.fleet.json
+node packages/cli/dist/packages/cli/src/bin.js validate examples/acme-client/appsgate.fleet.json
 ```
 
 ### Scaffold a New App
@@ -43,9 +43,27 @@ appsgate hub build examples/acme-client/appsgate.fleet.json --out ./dist/hub --l
 ### Plan and Apply
 
 ```sh
-appsgate plan examples/acme-client/appsgate.fleet.json --app portal --output json
-appsgate apply examples/acme-client/appsgate.fleet.json --app portal --plan-digest <sha256>
+appsgate plan appsgate.fleet.json --app portal --output json
+appsgate apply appsgate.fleet.json --app portal --digest <sha256> --account <accountId> --dry-run
+appsgate apply appsgate.fleet.json --app portal --digest <sha256> --account <accountId>
 ```
+
+`apply` recomputes the plan and exits with code `3` before any network request if the digest is stale. `--dry-run` runs every read-only check and stops before the build. App directories and receipts (`.instance/receipts/<appId>.json`) are resolved relative to the manifest; keep `.instance/` in the fleet repository's `.gitignore`.
+
+| Environment variable                             | Used by                                  |
+| ------------------------------------------------ | ---------------------------------------- |
+| `CLOUDFLARE_API_TOKEN`                           | `apply`, `rollback`, and `doctor --live` |
+| `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | Authenticated smoke check of gated apps  |
+| `CF_ACCESS_TOKEN`                                | Alternative to the service token above   |
+
+### Check Live State and Roll Back
+
+```sh
+appsgate doctor appsgate.fleet.json --live
+appsgate rollback appsgate.fleet.json --app portal --dry-run
+```
+
+Without `--live`, `doctor` only validates the manifest and says so (`mode: "static-only"`). With it, anything that could not be collected is reported as `unknown` and exits with code `5`, never as healthy. `rollback` takes its target version and migration risk from the receipt.
 
 ## Security Guarantees
 
@@ -54,7 +72,13 @@ appsgate apply examples/acme-client/appsgate.fleet.json --app portal --plan-dige
 - **ASCII-only email folding:** Prevents Unicode case-folding and whitespace smuggling (such as Kelvin sign `U+212A` or NBSP).
 - **Single-account API tokens:** `apply` refuses tokens that see more than one account or the wrong account ID.
 - **Gate before route:** Access app type, hostname/destination, AUD, and policy rules are verified before deployment.
-- **One-way migration guard:** Destructive SQL and Durable Object class changes require explicit `--allow-one-way`; automated rollback never crosses them and never auto-restores D1.
+- **Positive ownership evidence:** `apply` refuses to overwrite an existing Worker unless its `ACCESS_AUD` binding or a receipt proves that it belongs to the app. An existing `public-static` Worker without a receipt therefore cannot be adopted.
+- **Credential-free builds:** The build never receives the API token, and Wrangler ignores `.env` files in the app directory.
+- **One-way migration guard:** Only SQL that is provably additive counts as reversible. Any other SQL, Durable Object class changes, and inputs that cannot be inspected require explicit `--allow-one-way`; rollback never crosses them and never auto-restores D1.
+
+## What the Formal Models Cover
+
+The models in `formal/` check state-machine transitions and invariants of the release and setup sequences over a finite state space, and the CLI imports the same transition functions. They do not prove how Cloudflare's APIs, Wrangler, or the CLI's I/O code behave. Tests cover part of that with a local Cloudflare stub and real `workerd`; no test uses a live Cloudflare account.
 
 ## Documentation
 

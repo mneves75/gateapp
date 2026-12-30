@@ -1,4 +1,12 @@
-export { type ApplyDependencies, type ApplyReceipt, executeApply, runApply } from "./commands/apply.js";
+export { type CloudflareReader, createCloudflareReader, type WorkerDeployments } from "./cloudflare.js";
+export {
+  type ApplyDependencies,
+  type ApplyOptions,
+  executeApply,
+  type LiveEvidence,
+  preflightApply,
+  runApply,
+} from "./commands/apply.js";
 export { runDoctor } from "./commands/doctor.js";
 export { runHub } from "./commands/hub.js";
 export {
@@ -8,10 +16,23 @@ export {
   type ScaffoldResult,
   scaffoldApp,
 } from "./commands/new.js";
-export { buildPlan, type PlanContext, runPlan } from "./commands/plan.js";
-export { runRollback, verifyRollbackAllowed } from "./commands/rollback.js";
+export { buildPlan, collectPlanContext, type PlanContext, resolveAppDir, runPlan } from "./commands/plan.js";
+export {
+  executeRollback,
+  type RollbackDependencies,
+  type RollbackOutcome,
+  runRollback,
+  verifyRollbackAllowed,
+} from "./commands/rollback.js";
 export { runValidate } from "./commands/validate.js";
-export { type AppDriftReport, type DriftFinding, evaluateAppDrift, type LiveAppState } from "./drift.js";
+export {
+  type AppDriftReport,
+  type DriftFinding,
+  evaluateAppDrift,
+  type LiveAppState,
+  type LiveProbe,
+} from "./drift.js";
+export type { CommandEnv, CommandRunResult, RollbackRunResult } from "./exec.js";
 export { CliError, EXIT_CODES, type ExitCode } from "./exit-codes.js";
 export {
   type AccountCheckResult,
@@ -40,6 +61,7 @@ export {
   renderHubWorkerEntry,
   renderHubWranglerConfig,
 } from "./hub.js";
+export { collectLiveState } from "./live-state.js";
 export {
   type AppKind,
   type AppSpec,
@@ -54,6 +76,7 @@ export {
   validateManifest,
 } from "./manifest.js";
 export {
+  assertKnownFlags,
   formatOutput,
   getBoolFlag,
   getStringFlag,
@@ -61,3 +84,18 @@ export {
   type ParsedArgs,
   parseArgs,
 } from "./output.js";
+export { assessWorkerOwnership, type LiveWorkerIdentity, type OwnershipAssessment } from "./ownership.js";
+export {
+  type ApplyReceipt,
+  ApplyReceiptSchema,
+  defaultReceiptDir,
+  readReceipt,
+  writeReceipt,
+} from "./receipt.js";
+export { findOneWaySql, splitSqlStatements } from "./sql.js";
+export {
+  type DurableObjectSnapshot,
+  diffDurableObjects,
+  loadWranglerConfig,
+  type WranglerConfig,
+} from "./wrangler-config.js";

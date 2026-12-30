@@ -22,9 +22,9 @@ async function main(): Promise<void> {
         "Commands:",
         "  validate <manifest>",
         "  plan <manifest> --app <id>",
-        "  apply <manifest> --app <id> --plan-digest <sha256> [--allow-one-way]",
-        "  doctor <manifest> [--app <id>]",
-        "  rollback <manifest> --app <id> --to <version> [--migration-risk ...]",
+        "  apply <manifest> --app <id> --digest <sha256> --account <accountId> [--allow-one-way] [--dry-run]",
+        "  doctor <manifest> [--app <id>] [--live]",
+        "  rollback <manifest> --app <id> [--dry-run]",
         "  new --kind gated-static|worker --id <id> --name <name> --hostname <host> --out <dir>",
         "  hub build <manifest> --out <dir> [--lang en-US|pt-BR]",
         "",
@@ -48,10 +48,10 @@ async function main(): Promise<void> {
       result = await runApply(rest);
       break;
     case "doctor":
-      result = runDoctor(rest);
+      result = await runDoctor(rest);
       break;
     case "rollback":
-      result = runRollback(rest);
+      result = await runRollback(rest);
       break;
     case "new":
       result = runNew(rest);

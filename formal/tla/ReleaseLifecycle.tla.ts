@@ -69,5 +69,13 @@ export const oneWayRequiresOptIn = (): boolean =>
 
 export const neverAutoRestoresD1 = (): boolean => !state.d1Restored;
 
+/**
+ * Checks the history variable written by the transition and, independently of isOneWayRisk(),
+ * that no rolled-back state carries a one-way migration.
+ */
+export const rollbackNeverCrossesOneWay = (): boolean =>
+  !state.rollbackCrossedOneWay &&
+  (state.phase !== "rolled_back" || state.migrationRisk === "none" || state.migrationRisk === "additive");
+
 export const verifiedVersionHasReceipt = (): boolean =>
   state.phase !== "verified" || (state.deployedVersion !== null && state.receiptWritten);

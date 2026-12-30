@@ -1,331 +1,539 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { initialReleaseState, transitionRelease } from "../../../../formal/release-lifecycle.js";
-import { initialSetupState, transitionSetup } from "../../../../formal/setup-ownership.js";
-import { CliError, EXIT_CODES } from "../exit-codes.js";
+import { mkdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import {
-  classifyMigrations,
-  computePlanDigest,
+  initialReleaseState,
+  isOneWayRisk,
+  type ReleaseEvent,
+  type ReleaseState,
+  transitionRelease,
+} from "../../../../formal/release-lifecycle.js";
+import {
+  initialSetupState,
+  type SetupEvent,
+  type SetupState,
+  transitionSetup,
+} from "../../../../formal/setup-ownership.js";
+import { createCloudflareReader } from "../cloudflare.js";
+import {
+  applyD1Migrations,
+  buildApp,
+  buildEnv,
+  type CommandEnv,
+  type CommandRunResult,
+  captureD1Bookmark,
+  deployWorker,
+  type RollbackRunResult,
+  readInstalledGateVersion,
+  rollbackWorker,
+  type WranglerTarget,
+  withTempDir,
+  wranglerEnv,
+} from "../exec.js";
+import { CliError, EXIT_CODES, type ExitCode } from "../exit-codes.js";
+import {
   type FetchLike,
   type LiveAccessApp,
-  type SqlMigrationFile,
   verifyAccessPolicy,
   verifySingleAccountToken,
 } from "../guard.js";
-import { findApp, loadManifestFile } from "../manifest.js";
-import { formatOutput, getBoolFlag, getStringFlag, type ParsedArgs } from "../output.js";
+import {
+  type AppSpec,
+  type FleetManifest,
+  findDeployableApp,
+  isGatedApp,
+  loadManifestFile,
+} from "../manifest.js";
+import {
+  assertKnownFlags,
+  formatOutput,
+  getBoolFlag,
+  getStringFlag,
+  type OutputFormat,
+  type ParsedArgs,
+} from "../output.js";
+import { assessWorkerOwnership } from "../ownership.js";
+import { type ApplyReceipt, defaultReceiptDir, readReceipt, writeReceipt } from "../receipt.js";
+import { loadWranglerConfig } from "../wrangler-config.js";
+import { buildPlan, collectPlanContext, type PlanContext, resolveAppDir } from "./plan.js";
 
-export interface CommandRunResult {
-  readonly ok: boolean;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
-export interface ApplyReceipt {
-  readonly appId: string;
-  readonly workerName: string;
-  readonly hostname: string;
-  readonly accountId: string;
-  readonly commitSha: string;
-  readonly planDigest: string;
-  readonly deployedVersion: string;
+export interface LiveEvidence {
+  /** Null when the Access app does not exist, or for apps without an Access gate. */
+  readonly liveAccessApp: LiveAccessApp | null;
+  /** The account's live workers.dev subdomain; required for workers-dev fleets. */
+  readonly accountSubdomain?: string;
   readonly previousVersion: string | null;
-  readonly migrationRisk: string;
-  readonly d1Bookmark: string | null;
-  readonly d1Restored: false;
-  readonly rolledBack: boolean;
-  readonly smokePassed: boolean;
-  readonly appliedAt: string;
+  /** True only on positive evidence that deploying cannot overwrite another app's Worker. */
+  readonly workerNotOwnedByAnotherApp: boolean;
+  /** True only when Cloudflare returned the exact Access app the manifest names. */
+  readonly accessAppVerified: boolean;
+  readonly ownershipEvidence?: string;
 }
 
 export interface ApplyDependencies {
   readonly fetchFn: FetchLike;
   readonly apiToken: string;
-  readonly commitSha: string;
-  readonly cleanTree: boolean;
-  readonly sqlFiles: readonly SqlMigrationFile[];
-  readonly wranglerConfigDiff: string;
-  readonly liveAccessApp: LiveAccessApp;
-  readonly expectedSubdomain?: string;
-  readonly previousVersion?: string | null;
-  readonly targetOwned?: boolean;
-  readonly receiptDir?: string;
-  readonly captureD1Bookmark: (dbName: string) => Promise<string>;
-  readonly runBuild: (appDir: string, env: Record<string, string>) => Promise<CommandRunResult>;
-  readonly runMigrations: (dbName: string, env: Record<string, string>) => Promise<CommandRunResult>;
+  /** Called before any network access and again after the build, which must not change the plan. */
+  readonly collectPlanContext: () => PlanContext;
+  /** Called only after the plan digest and the token's account have been verified. */
+  readonly loadLiveEvidence: () => Promise<LiveEvidence>;
+  readonly receiptDir: string;
+  readonly gateVersion?: () => string | null;
+  readonly captureD1Bookmark: (dbName: string, env: CommandEnv) => Promise<string>;
+  readonly runBuild: (appDir: string, env: CommandEnv) => Promise<CommandRunResult>;
+  readonly runMigrations: (dbName: string, env: CommandEnv) => Promise<CommandRunResult>;
   readonly runDeploy: (
     appDir: string,
-    env: Record<string, string>,
-  ) => Promise<{ ok: boolean; version: string }>;
-  readonly runRollback: (
-    appDir: string,
-    version: string,
-    env: Record<string, string>,
-  ) => Promise<CommandRunResult>;
+    env: CommandEnv,
+  ) => Promise<{ ok: boolean; version: string; error?: string }>;
+  readonly runRollback: (appDir: string, version: string, env: CommandEnv) => Promise<RollbackRunResult>;
   readonly smokeCheck: (url: string, authenticated: boolean) => Promise<number>;
+  /** Receives each verified lifecycle step as it happens. */
+  readonly onStep?: (step: ReleaseEvent["type"] | SetupEvent["type"]) => void;
 }
 
-export async function executeApply(
-  options: {
-    readonly manifestPath: string;
-    readonly appId: string;
-    readonly expectedPlanDigest: string;
-    readonly allowOneWay?: boolean;
-  },
-  deps: ApplyDependencies,
-): Promise<ApplyReceipt> {
-  const manifest = loadManifestFile(options.manifestPath);
-  const app = findApp(manifest, options.appId);
-  const workerName = app.workerName ?? app.id;
-  const migration = classifyMigrations(deps.sqlFiles, deps.wranglerConfigDiff);
-  const isGated = app.kind === "worker" || app.kind === "gated-static";
+export interface ApplyOptions {
+  readonly manifestPath: string;
+  readonly appId: string;
+  readonly expectedPlanDigest: string;
+  readonly allowOneWay?: boolean;
+}
 
-  let rel = initialReleaseState({
+interface Preflight {
+  readonly manifest: FleetManifest;
+  readonly app: AppSpec;
+  readonly plan: ReturnType<typeof buildPlan>;
+  readonly context: PlanContext;
+  readonly evidence: LiveEvidence;
+  readonly release: ReleaseState;
+  readonly setup: SetupState;
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function advanceRelease(
+  state: ReleaseState,
+  event: ReleaseEvent,
+  deps: ApplyDependencies,
+  failure: { code: string; exit: ExitCode; message?: string; details?: unknown },
+): ReleaseState {
+  const step = transitionRelease(state, event);
+  if (!step.ok) {
+    throw new CliError(failure.code, failure.message ?? step.reason, failure.exit, failure.details);
+  }
+  deps.onStep?.(event.type);
+  return step.state;
+}
+
+function advanceSetup(
+  state: SetupState,
+  event: SetupEvent,
+  deps: ApplyDependencies,
+  failure: { code: string; exit: ExitCode; message?: string; details?: unknown },
+): SetupState {
+  const step = transitionSetup(state, event);
+  if (!step.ok) {
+    throw new CliError(failure.code, failure.message ?? step.reason, failure.exit, failure.details);
+  }
+  deps.onStep?.(event.type);
+  return step.state;
+}
+
+/**
+ * Runs every read-only check of a release: plan digest, token scope, ownership, Access policy, and
+ * the one-way opt-in. Makes no change to Cloudflare or to the working tree.
+ */
+export async function preflightApply(options: ApplyOptions, deps: ApplyDependencies): Promise<Preflight> {
+  const manifest = loadManifestFile(options.manifestPath);
+  const app = findDeployableApp(manifest, options.appId);
+  const context = deps.collectPlanContext();
+  const plan = buildPlan(options.manifestPath, options.appId, context);
+
+  let release = initialReleaseState({
     hasD1: Boolean(app.hasD1),
-    migrationRisk: migration.risk,
+    migrationRisk: plan.migrationRisk,
     allowOneWay: Boolean(options.allowOneWay),
   });
-  let step = transitionRelease(rel, { type: "plan" });
-  if (!step.ok) throw new CliError("state_error", step.reason, EXIT_CODES.DRIFT);
-  rel = step.state;
+  release = advanceRelease(release, { type: "plan" }, deps, { code: "state_error", exit: EXIT_CODES.DRIFT });
 
-  // 1. Clean tree + recompute plan digest
-  const computedDigest = computePlanDigest({
-    commitSha: deps.commitSha,
-    cleanTree: deps.cleanTree,
-    accountId: manifest.accountId,
-    appId: app.id,
-    workerName,
-    hostname: app.hostname,
-    accessAud: app.accessAud ?? "",
-    pendingMigrations: deps.sqlFiles.map((f) => f.name).sort(),
-    migrationRisk: migration.risk,
+  const digestMatched = plan.planDigest === options.expectedPlanDigest;
+  release = advanceRelease(
+    release,
+    { type: "verify_preconditions", cleanTree: plan.cleanTree, digestMatched },
+    deps,
+    plan.cleanTree
+      ? {
+          code: "plan_digest_mismatch",
+          exit: EXIT_CODES.FORBIDDEN,
+          message: `plan digest mismatch (expected ${options.expectedPlanDigest}, computed ${plan.planDigest})`,
+        }
+      : { code: "dirty_tree", exit: EXIT_CODES.FORBIDDEN },
+  );
+
+  const tokenCheck = await verifySingleAccountToken(deps.apiToken, manifest.accountId, deps.fetchFn);
+  release = advanceRelease(release, { type: "verify_token", singleAccountVerified: tokenCheck.ok }, deps, {
+    code: "token_guard_failed",
+    exit: EXIT_CODES.FORBIDDEN,
+    message: tokenCheck.reason,
   });
 
-  const digestMatches = computedDigest === options.expectedPlanDigest;
-  step = transitionRelease(rel, {
-    type: "verify_preconditions",
-    cleanTree: deps.cleanTree,
-    digestMatched: digestMatches,
-  });
-  if (!step.ok) {
-    throw new CliError(
-      deps.cleanTree ? "plan_digest_mismatch" : "dirty_tree",
-      `${step.reason} (expected ${options.expectedPlanDigest}, computed ${computedDigest})`,
-      EXIT_CODES.DRIFT,
+  const evidence = await deps.loadLiveEvidence();
+  const isGated = isGatedApp(app.kind);
+  let setup = advanceSetup(
+    initialSetupState(),
+    {
+      type: "check_ownership",
+      targetOwned:
+        evidence.workerNotOwnedByAnotherApp === true && (!isGated || evidence.accessAppVerified === true),
+    },
+    deps,
+    {
+      code: "ownership_failed",
+      exit: EXIT_CODES.FORBIDDEN,
+      message: `Ownership is not proven for "${app.id}": ${
+        evidence.workerNotOwnedByAnotherApp === true
+          ? `Access app ${app.accessAppId ?? ""} was not found in the account`
+          : (evidence.ownershipEvidence ?? "no evidence that the Worker belongs to this app")
+      }`,
+    },
+  );
+
+  if (isGated) {
+    setup = advanceSetup(
+      setup,
+      { type: "configure_access", appCreated: Boolean(evidence.liveAccessApp?.id) },
+      deps,
+      { code: "access_app_missing", exit: EXIT_CODES.DRIFT },
+    );
+    const policy = verifyAccessPolicy(app, manifest, evidence.liveAccessApp ?? {}, evidence.accountSubdomain);
+    setup = advanceSetup(
+      setup,
+      {
+        type: "verify_access",
+        audMatches: evidence.liveAccessApp?.aud === app.accessAud,
+        policyMatches: policy.ok,
+      },
+      deps,
+      {
+        code: "access_policy_mismatch",
+        exit: EXIT_CODES.DRIFT,
+        message: `Access policy check failed before deploy: ${policy.violations.join("; ")}`,
+        details: policy.violations,
+      },
     );
   }
-  rel = step.state;
 
-  // 2. Verify single-account token
-  const tokenCheck = await verifySingleAccountToken(deps.apiToken, manifest.accountId, deps.fetchFn);
-  step = transitionRelease(rel, {
-    type: "verify_token",
-    singleAccountVerified: tokenCheck.ok,
-  });
-  if (!step.ok) {
-    throw new CliError("token_guard_failed", tokenCheck.reason ?? step.reason, EXIT_CODES.FORBIDDEN);
+  // Ungated apps have no Access policy to verify; gated apps only get here with a verified one.
+  release = advanceRelease(
+    release,
+    { type: "verify_policy", accessPolicyVerified: !isGated || setup.policyVerified },
+    deps,
+    { code: "access_policy_mismatch", exit: EXIT_CODES.DRIFT },
+  );
+
+  if (isOneWayRisk(plan.migrationRisk) && !options.allowOneWay) {
+    throw new CliError(
+      "one_way_blocked",
+      `one-way migration (${plan.migrationRisk}) requires --allow-one-way: ${plan.migrationReasons.join("; ")}`,
+      EXIT_CODES.FORBIDDEN,
+      plan.migrationReasons,
+    );
   }
-  rel = step.state;
 
-  // 3. Setup ownership & gate-before-route Access policy verification
-  let setup = initialSetupState();
-  let setupStep = transitionSetup(setup, {
-    type: "check_ownership",
-    targetOwned: deps.targetOwned ?? true,
-  });
-  if (!setupStep.ok) {
-    throw new CliError("ownership_failed", setupStep.reason, EXIT_CODES.FORBIDDEN);
-  }
-  setup = setupStep.state;
+  return { manifest, app, plan, context, evidence, release, setup };
+}
 
-  let policyOk = true;
-  let policyViolations: string[] = [];
-  if (isGated) {
-    setupStep = transitionSetup(setup, {
-      type: "configure_access",
-      appCreated: Boolean(deps.liveAccessApp?.id),
-    });
-    if (!setupStep.ok) {
-      throw new CliError("access_app_missing", setupStep.reason, EXIT_CODES.DRIFT);
+export async function executeApply(options: ApplyOptions, deps: ApplyDependencies): Promise<ApplyReceipt> {
+  const preflight = await preflightApply(options, deps);
+  const { manifest, app, plan, context, evidence } = preflight;
+  let { release, setup } = preflight;
+  const isGated = isGatedApp(app.kind);
+  const appDir = resolveAppDir(options.manifestPath, app);
+  const d1DatabaseName = app.hasD1 ? (app.d1DatabaseName ?? null) : null;
+
+  // A release that could not be recorded must not start.
+  mkdirSync(deps.receiptDir, { recursive: true });
+
+  return await withTempDir("appsgate-wrangler-", async (wranglerHome) => {
+    const env = wranglerEnv(wranglerHome, deps.apiToken, manifest.accountId);
+
+    let d1Bookmark: string | null = null;
+    if (d1DatabaseName) {
+      d1Bookmark = await deps.captureD1Bookmark(d1DatabaseName, env);
+      release = advanceRelease(release, { type: "capture_bookmark" }, deps, {
+        code: "bookmark_error",
+        exit: EXIT_CODES.DRIFT,
+      });
     }
-    setup = setupStep.state;
 
-    const policyCheck = verifyAccessPolicy(app, manifest, deps.liveAccessApp, deps.expectedSubdomain);
-    policyOk = policyCheck.ok;
-    policyViolations = policyCheck.violations;
-
-    setupStep = transitionSetup(setup, {
-      type: "verify_access",
-      audMatches: deps.liveAccessApp.aud === app.accessAud,
-      policyMatches: policyCheck.ok,
-    });
-    if (!setupStep.ok) {
-      step = transitionRelease(rel, { type: "verify_policy", accessPolicyVerified: false });
+    const build = await withTempDir("appsgate-build-home-", (home) => deps.runBuild(appDir, buildEnv(home)));
+    if (!build.ok) {
+      throw new CliError("build_failed", `Build failed: ${build.stderr || build.stdout}`, EXIT_CODES.DRIFT);
+    }
+    if (
+      buildPlan(options.manifestPath, options.appId, deps.collectPlanContext()).planDigest !== plan.planDigest
+    ) {
       throw new CliError(
-        "access_policy_mismatch",
-        `Access policy check failed before deploy: ${policyViolations.join("; ")}`,
-        EXIT_CODES.DRIFT,
-        policyViolations,
+        "plan_changed_during_build",
+        "The build changed the commit, working tree, migrations, or Wrangler config that was planned",
+        EXIT_CODES.FORBIDDEN,
       );
     }
-    setup = setupStep.state;
-  }
 
-  step = transitionRelease(rel, { type: "verify_policy", accessPolicyVerified: policyOk });
-  if (!step.ok) {
-    throw new CliError("access_policy_mismatch", step.reason, EXIT_CODES.DRIFT);
-  }
-  rel = step.state;
-
-  // 4. D1 Time-Travel bookmark before deploy
-  let d1Bookmark: string | null = null;
-  if (app.hasD1 && app.d1DatabaseName) {
-    d1Bookmark = await deps.captureD1Bookmark(app.d1DatabaseName);
-    step = transitionRelease(rel, { type: "capture_bookmark" });
-    if (!step.ok) throw new CliError("bookmark_error", step.reason, EXIT_CODES.DRIFT);
-    rel = step.state;
-  }
-
-  // Enforce one-way migration opt-in BEFORE mutating anything
-  const appDir = app.dir ?? ".";
-  const dryDeployCheck = transitionRelease(rel, { type: "deploy", version: "pending" });
-  if (!dryDeployCheck.ok) {
-    throw new CliError("one_way_blocked", dryDeployCheck.reason, EXIT_CODES.FORBIDDEN);
-  }
-
-  // 5. Build in credential-free env
-  const cleanBuildEnv: Record<string, string> = {
-    PATH: process.env.PATH ?? "",
-    NODE_ENV: "production",
-  };
-  const buildResult = await deps.runBuild(appDir, cleanBuildEnv);
-  if (!buildResult.ok) {
-    throw new CliError("build_failed", `Build failed: ${buildResult.stderr}`, EXIT_CODES.DRIFT);
-  }
-
-  // 6. Deploy & additive D1 migrations in clean temp HOME env
-  const tempHome = mkdtempSync(join(tmpdir(), "appsgate-wrangler-"));
-  let deployResult: { ok: boolean; version: string };
-  try {
-    const wranglerEnv: Record<string, string> = {
-      PATH: process.env.PATH ?? "",
-      HOME: tempHome,
-      CLOUDFLARE_API_TOKEN: deps.apiToken,
-      CLOUDFLARE_ACCOUNT_ID: manifest.accountId,
-      WRANGLER_SEND_METRICS: "false",
-    };
-
-    if (app.hasD1 && app.d1DatabaseName && deps.sqlFiles.length > 0) {
-      const migResult = await deps.runMigrations(app.d1DatabaseName, wranglerEnv);
-      if (!migResult.ok) {
-        throw new CliError("migration_failed", `D1 migration failed: ${migResult.stderr}`, EXIT_CODES.DRIFT);
-      }
-    }
-
-    deployResult = await deps.runDeploy(appDir, wranglerEnv);
-    if (!deployResult.ok) {
-      throw new CliError("deploy_failed", "Wrangler deploy failed", EXIT_CODES.NETWORK);
-    }
-
+    // wrangler deploy opens the route, so the setup model must authorize it first.
     if (isGated) {
-      setupStep = transitionSetup(setup, { type: "activate_route" });
-      if (!setupStep.ok) {
-        throw new CliError("route_guard_failed", setupStep.reason, EXIT_CODES.DRIFT);
-      }
-      setup = setupStep.state;
+      setup = advanceSetup(setup, { type: "activate_route" }, deps, {
+        code: "route_guard_failed",
+        exit: EXIT_CODES.DRIFT,
+      });
     }
 
-    step = transitionRelease(rel, { type: "deploy", version: deployResult.version });
-    if (!step.ok) throw new CliError("deploy_state_error", step.reason, EXIT_CODES.DRIFT);
-    rel = step.state;
+    const mayDeploy = transitionRelease(release, { type: "deploy", version: "pending" });
+    if (!mayDeploy.ok) {
+      throw new CliError("deploy_blocked", mayDeploy.reason, EXIT_CODES.FORBIDDEN);
+    }
 
-    // 7. Unauthenticated + authenticated smoke checks
+    if (d1DatabaseName && context.sqlFiles.length > 0) {
+      const migrated = await deps.runMigrations(d1DatabaseName, env);
+      if (!migrated.ok) {
+        throw new CliError("migration_failed", `D1 migration failed: ${migrated.stderr}`, EXIT_CODES.DRIFT);
+      }
+    }
+
+    const deployed = await deps.runDeploy(appDir, env);
+    if (!deployed.ok) {
+      throw new CliError(
+        "deploy_failed",
+        `Deploy failed: ${deployed.error ?? "wrangler deploy failed"}. No receipt was written; run "appsgate doctor --live" to see what is live.`,
+        EXIT_CODES.NETWORK,
+      );
+    }
+    release = advanceRelease(release, { type: "deploy", version: deployed.version }, deps, {
+      code: "deploy_state_error",
+      exit: EXIT_CODES.DRIFT,
+    });
+
     const url = `https://${app.hostname}${app.healthPath ?? "/"}`;
-    const unauthStatus = await deps.smokeCheck(url, false);
-    const authStatus = await deps.smokeCheck(url, true);
-    const unauthOk = isGated
-      ? unauthStatus === 302 || unauthStatus === 401 || unauthStatus === 403
-      : unauthStatus === 200;
-    const authOk = authStatus === 200;
-    const smokePassed = unauthOk && authOk;
-
-    step = transitionRelease(rel, { type: "smoke_result", passed: smokePassed });
-    if (!step.ok) throw new CliError("smoke_state_error", step.reason, EXIT_CODES.DRIFT);
-    rel = step.state;
+    let unauthStatus: number | null = null;
+    let authStatus: number | null = null;
+    let smokeError: string | null = null;
+    try {
+      unauthStatus = await deps.smokeCheck(url, false);
+      authStatus = await deps.smokeCheck(url, true);
+      const unauthOk = isGated ? [302, 401, 403].includes(unauthStatus) : unauthStatus === 200;
+      if (!unauthOk || authStatus !== 200) smokeError = "unexpected HTTP status";
+    } catch (err) {
+      smokeError = `smoke request failed: ${errorMessage(err)}`;
+    }
+    const smokePassed = smokeError === null;
+    release = advanceRelease(release, { type: "smoke_result", passed: smokePassed }, deps, {
+      code: "smoke_state_error",
+      exit: EXIT_CODES.DRIFT,
+    });
 
     let rolledBack = false;
-    let finalVersion = deployResult.version;
+    let rollbackError: string | null = null;
     if (!smokePassed) {
-      const previousVersion = deps.previousVersion ?? null;
-      if (previousVersion) {
-        const rbStep = transitionRelease(rel, {
-          type: "rollback",
-          targetVersion: previousVersion,
-          crossesOneWay: migration.risk === "one-way-do" || migration.risk === "one-way-sql",
-        });
-        if (rbStep.ok) {
-          await deps.runRollback(appDir, previousVersion, wranglerEnv);
-          rolledBack = true;
-          finalVersion = previousVersion;
-          rel = rbStep.state;
+      const target = evidence.previousVersion;
+      const authorized = transitionRelease(release, {
+        type: "rollback",
+        targetVersion: target ?? "none",
+        crossesOneWay: isOneWayRisk(plan.migrationRisk),
+      });
+      if (!target) {
+        rollbackError = "there is no previous version to roll back to";
+      } else if (!authorized.ok) {
+        rollbackError = authorized.reason;
+      } else {
+        let result: RollbackRunResult;
+        try {
+          result = await deps.runRollback(appDir, target, env);
+        } catch (err) {
+          result = { ok: false, restoredVersion: null, error: errorMessage(err) };
         }
-      }
-    } else {
-      const receiptStep = transitionRelease(rel, { type: "write_receipt" });
-      if (receiptStep.ok) {
-        rel = receiptStep.state;
+        rolledBack = result.ok && result.restoredVersion === target;
+        if (rolledBack) {
+          release = authorized.state;
+          deps.onStep?.("rollback");
+        } else {
+          rollbackError =
+            result.error ??
+            `rollback reported version ${result.restoredVersion ?? "none"}, expected ${target}`;
+        }
       }
     }
 
     const receipt: ApplyReceipt = {
+      schemaVersion: 1,
       appId: app.id,
-      workerName,
+      workerName: plan.workerName,
       hostname: app.hostname,
       accountId: manifest.accountId,
-      commitSha: deps.commitSha,
-      planDigest: computedDigest,
-      deployedVersion: finalVersion,
-      previousVersion: deps.previousVersion ?? null,
-      migrationRisk: migration.risk,
+      accessAud: app.accessAud ?? null,
+      commitSha: plan.commitSha,
+      planDigest: plan.planDigest,
+      deployedVersion: rolledBack && evidence.previousVersion ? evidence.previousVersion : deployed.version,
+      previousVersion: evidence.previousVersion,
+      migrationRisk: plan.migrationRisk,
+      d1DatabaseName,
+      migrations: [...context.migrations],
+      wranglerConfig: context.durableObjects,
+      gateVersion: isGated && !rolledBack ? (deps.gateVersion?.() ?? null) : null,
       d1Bookmark,
       d1Restored: false,
-      rolledBack,
       smokePassed,
+      smokeError,
+      rolledBack,
+      rollbackError,
       appliedAt: new Date().toISOString(),
     };
-
-    const receiptDir = deps.receiptDir ?? join(".instance", "receipts");
-    mkdirSync(receiptDir, { recursive: true });
-    writeFileSync(join(receiptDir, `${app.id}.json`), `${JSON.stringify(receipt, null, 2)}\n`, "utf8");
+    writeReceipt(deps.receiptDir, receipt);
 
     if (!smokePassed) {
       throw new CliError(
         "smoke_failed",
-        `Smoke check failed (unauth=${unauthStatus}, auth=${authStatus}); rolledBack=${rolledBack}, d1Restored=false`,
+        `Smoke check failed (${smokeError}; unauth=${unauthStatus}, auth=${authStatus}); rolledBack=${rolledBack}${
+          rollbackError ? ` (${rollbackError})` : ""
+        }, d1Restored=false`,
         EXIT_CODES.DRIFT,
         receipt,
       );
     }
-
+    advanceRelease(release, { type: "write_receipt" }, deps, {
+      code: "receipt_state_error",
+      exit: EXIT_CODES.DRIFT,
+    });
     return receipt;
-  } finally {
-    rmSync(tempHome, { recursive: true, force: true });
-  }
+  });
+}
+
+/** Headers that let the authenticated smoke check through Access, or null when none are configured. */
+function smokeCredentials(): Record<string, string> | null {
+  const { CF_ACCESS_CLIENT_ID: id, CF_ACCESS_CLIENT_SECRET: secret, CF_ACCESS_TOKEN: token } = process.env;
+  if (id && secret) return { "CF-Access-Client-Id": id, "CF-Access-Client-Secret": secret };
+  if (token) return { "cf-access-token": token };
+  return null;
+}
+
+function createDefaultDependencies(
+  manifestPath: string,
+  manifest: FleetManifest,
+  app: AppSpec,
+  apiToken: string,
+  output: OutputFormat,
+): ApplyDependencies {
+  const appDir = resolveAppDir(manifestPath, app);
+  const fleetRoot = dirname(resolve(manifestPath));
+  const receiptDir = defaultReceiptDir(manifestPath);
+  const workerName = app.workerName ?? app.id;
+  const isGated = isGatedApp(app.kind);
+  const reader = createCloudflareReader(fetch, apiToken, manifest.accountId);
+
+  const target = (): WranglerTarget => {
+    const config = loadWranglerConfig(appDir);
+    if (!config) {
+      throw new CliError("wrangler_config_missing", `No Wrangler config in ${appDir}`, EXIT_CODES.NOT_FOUND);
+    }
+    // Ownership was proven for the manifest's Worker name, so Wrangler must deploy to that name.
+    if (config.name !== workerName) {
+      throw new CliError(
+        "worker_name_mismatch",
+        `${config.path} deploys "${config.name ?? ""}", but the manifest names "${workerName}"`,
+        EXIT_CODES.FORBIDDEN,
+      );
+    }
+    // Wrangler runs build.command during deploy, where the API token is in the environment.
+    if (config.buildCommand) {
+      throw new CliError(
+        "credentialed_build_refused",
+        `${config.path} sets build.command, which would run with the API token; use the package.json "build" script`,
+        EXIT_CODES.FORBIDDEN,
+      );
+    }
+    return { appDir, fleetRoot, configPath: config.path, workerName };
+  };
+
+  return {
+    fetchFn: fetch,
+    apiToken,
+    receiptDir,
+    collectPlanContext: () => collectPlanContext(manifestPath, app, manifest, receiptDir),
+    async loadLiveEvidence() {
+      target();
+      if (isGated && !smokeCredentials()) {
+        throw new CliError(
+          "missing_smoke_credentials",
+          "Set CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET, or CF_ACCESS_TOKEN, for the authenticated smoke check",
+          EXIT_CODES.AUTH,
+        );
+      }
+      const deployments = await reader.workerDeployments(workerName);
+      if (deployments.trafficSplit) {
+        throw new CliError(
+          "traffic_split",
+          `Worker "${workerName}" is serving a gradual deployment, so there is no single version to roll back to`,
+          EXIT_CODES.DRIFT,
+        );
+      }
+      const liveAccessApp = isGated && app.accessAppId ? await reader.accessApp(app.accessAppId) : null;
+      const ownership = assessWorkerOwnership(app, manifest, readReceipt(receiptDir, app, manifest), {
+        exists: deployments.exists,
+        versionIds: deployments.versionIds,
+        accessAud: deployments.exists ? await reader.workerAccessAud(workerName) : null,
+      });
+      return {
+        liveAccessApp,
+        accountSubdomain: manifest.mode === "workers-dev" ? await reader.accountSubdomain() : undefined,
+        previousVersion: deployments.activeVersion,
+        workerNotOwnedByAnotherApp: ownership.owned,
+        accessAppVerified: liveAccessApp !== null && liveAccessApp.id === app.accessAppId,
+        ownershipEvidence: ownership.evidence,
+      };
+    },
+    gateVersion: () => readInstalledGateVersion(appDir, fleetRoot),
+    captureD1Bookmark: (dbName, env) => captureD1Bookmark(target(), dbName, env),
+    runBuild: (_dir, env) => buildApp(target(), env),
+    runMigrations: (dbName, env) => applyD1Migrations(target(), dbName, env),
+    runDeploy: (_dir, env) => deployWorker(target(), env),
+    runRollback: (_dir, version, env) => rollbackWorker(target(), version, env, reader),
+    async smokeCheck(url, authenticated) {
+      const response = await fetch(url, {
+        headers: authenticated && isGated ? (smokeCredentials() ?? {}) : {},
+        redirect: "manual",
+        signal: AbortSignal.timeout(20_000),
+      });
+      await response.body?.cancel();
+      return response.status;
+    },
+    onStep: output === "text" ? (step) => process.stderr.write(`  ok ${step}\n`) : undefined,
+  };
 }
 
 export async function runApply(args: ParsedArgs): Promise<{ exitCode: number; stdout: string }> {
+  assertKnownFlags(args, ["app", "digest", "account", "allow-one-way", "dry-run"]);
   const manifestPath = args.positionals[0];
   const appId = getStringFlag(args, "app");
-  const expectedPlanDigest = getStringFlag(args, "plan-digest");
+  const expectedPlanDigest = getStringFlag(args, "digest");
+  const accountId = getStringFlag(args, "account");
   const allowOneWay = getBoolFlag(args, "allow-one-way");
+  const dryRun = getBoolFlag(args, "dry-run");
 
-  if (!manifestPath || !appId || !expectedPlanDigest) {
+  if (!manifestPath || !appId || !expectedPlanDigest || !accountId) {
     throw new CliError(
       "missing_args",
-      "Usage: appsgate apply <manifest> --app <appId> --plan-digest <sha256> [--allow-one-way]",
+      "Usage: appsgate apply <manifest> --app <appId> --digest <sha256> --account <accountId> [--allow-one-way] [--dry-run]",
       EXIT_CODES.BAD_ARGS,
+    );
+  }
+
+  const manifest = loadManifestFile(manifestPath);
+  const app = findDeployableApp(manifest, appId);
+  if (accountId !== manifest.accountId) {
+    throw new CliError(
+      "account_mismatch",
+      `--account ${accountId} is not the manifest account ${manifest.accountId}`,
+      EXIT_CODES.FORBIDDEN,
     );
   }
 
@@ -338,56 +546,37 @@ export async function runApply(args: ParsedArgs): Promise<{ exitCode: number; st
     );
   }
 
-  const manifest = loadManifestFile(manifestPath);
-  const app = findApp(manifest, appId);
-  const tokenCheck = await verifySingleAccountToken(apiToken, manifest.accountId, fetch);
-  if (!tokenCheck.ok) {
-    throw new CliError("token_guard_failed", tokenCheck.reason ?? "Token guard failed", EXIT_CODES.FORBIDDEN);
+  const options: ApplyOptions = { manifestPath, appId, expectedPlanDigest, allowOneWay };
+  const deps = createDefaultDependencies(manifestPath, manifest, app, apiToken, args.output);
+
+  if (dryRun) {
+    const { plan, evidence } = await preflightApply(options, deps);
+    return {
+      exitCode: EXIT_CODES.OK,
+      stdout: formatOutput(
+        args.output,
+        {
+          ok: true,
+          dryRun: true,
+          applied: false,
+          appId,
+          accountId,
+          planDigest: plan.planDigest,
+          migrationRisk: plan.migrationRisk,
+          previousVersion: evidence.previousVersion,
+          ownershipEvidence: evidence.ownershipEvidence,
+        },
+        [`DRY-RUN  ${app.id} passed every pre-deploy check. Nothing was built, migrated, or deployed.`],
+      ),
+    };
   }
 
-  const liveRes = await fetch(
-    `https://api.cloudflare.com/client/v4/accounts/${manifest.accountId}/access/apps/${app.accessAppId ?? ""}`,
-    {
-      headers: { Authorization: `Bearer ${apiToken}`, Accept: "application/json" },
-      signal: AbortSignal.timeout(15_000),
-    },
-  ).catch(() => null);
-
-  if (!liveRes?.ok) {
-    throw new CliError(
-      "access_fetch_failed",
-      `Failed to fetch live Access app for ${app.id}`,
-      EXIT_CODES.NETWORK,
-    );
-  }
-
-  const body = (await liveRes.json()) as { result?: LiveAccessApp };
-  if (!body.result) {
-    throw new CliError("access_app_missing", `Access app missing for ${app.id}`, EXIT_CODES.DRIFT);
-  }
-  const policyCheck = verifyAccessPolicy(app, manifest, body.result);
-  if (!policyCheck.ok) {
-    throw new CliError(
-      "access_policy_mismatch",
-      `Access policy check failed: ${policyCheck.violations.join("; ")}`,
-      EXIT_CODES.DRIFT,
-      policyCheck.violations,
-    );
-  }
-
+  const receipt = await executeApply(options, deps);
   return {
     exitCode: EXIT_CODES.OK,
-    stdout: formatOutput(
-      args.output,
-      {
-        ok: true,
-        appId,
-        accountId: manifest.accountId,
-        planDigest: expectedPlanDigest,
-        allowOneWay,
-        policyVerified: true,
-      },
-      [`READY  ${app.id} passed pre-apply token & Access policy check.`],
-    ),
+    stdout: formatOutput(args.output, { ok: true, dryRun: false, applied: true, receipt }, [
+      `APPLIED  ${app.id} version ${receipt.deployedVersion} (previous ${receipt.previousVersion ?? "none"})`,
+      `  receipt: ${resolve(deps.receiptDir, `${app.id}.json`)}`,
+    ]),
   };
 }

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { MigrationRisk } from "../../../formal/release-lifecycle.js";
-import type { AppSpec, FleetManifest } from "./manifest.js";
+import type { AppSpec, FleetManifest, ServiceTokenPolicySpec } from "./manifest.js";
+import { findOneWaySql } from "./sql.js";
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
@@ -80,6 +81,7 @@ export interface LiveAccessRule {
   readonly email?: { readonly email?: string };
   readonly email_domain?: { readonly domain?: string };
   readonly everyone?: Record<string, unknown>;
+  readonly service_token?: { readonly token_id?: string };
   readonly [key: string]: unknown;
 }
 
@@ -126,39 +128,101 @@ function hasSameStringSet(actual: readonly string[], expected: readonly string[]
   return true;
 }
 
-function matchesAppDomain(appSpec: AppSpec, liveApp: LiveAccessApp, expectedSubdomain?: string): boolean {
-  const expectedHost = foldAscii(expectedSubdomain ?? appSpec.hostname);
-  if (typeof liveApp.domain === "string" && foldAscii(liveApp.domain) === expectedHost) {
-    return true;
+/** Checks that the Access app covers exactly the address this app is served from, per fleet mode. */
+function verifyDestination(
+  appSpec: AppSpec,
+  fleet: FleetManifest,
+  liveApp: LiveAccessApp,
+  accountSubdomain: string | undefined,
+): string[] {
+  const destinations = Array.isArray(liveApp.destinations) ? liveApp.destinations : [];
+  const coversHost = (host: string): boolean =>
+    (typeof liveApp.domain === "string" && foldAscii(liveApp.domain) === host) ||
+    destinations.some((dest) => {
+      if (dest.type !== undefined && dest.type !== "public") return false;
+      const uri = typeof dest.uri === "string" ? foldAscii(dest.uri) : "";
+      return uri === host || uri === `https://${host}`;
+    });
+
+  const hostname = foldAscii(appSpec.hostname);
+  if (fleet.mode === "custom-domain") {
+    return coversHost(hostname) ? [] : [`Access domain/destination does not match hostname "${hostname}"`];
   }
 
-  if (Array.isArray(liveApp.destinations)) {
-    for (const dest of liveApp.destinations) {
-      if (typeof dest.uri !== "string") continue;
-      const uri = foldAscii(dest.uri);
-      if (uri === expectedHost || uri === `https://${expectedHost}`) {
-        return true;
-      }
-      if (appSpec.workerName && dest.type === "worker" && uri === foldAscii(appSpec.workerName)) {
-        return true;
-      }
+  if (!accountSubdomain) {
+    return ["Account workers.dev subdomain is unverified, so the workers.dev hostname cannot be checked"];
+  }
+  const workerName = foldAscii(appSpec.workerName ?? appSpec.id);
+  const workersDevHost = `${workerName}.${foldAscii(accountSubdomain)}.workers.dev`;
+  const violations: string[] = [];
+  if (hostname !== workersDevHost) {
+    violations.push(
+      `Manifest hostname "${hostname}" is not the live workers.dev hostname "${workersDevHost}"`,
+    );
+  }
+  const coversWorker = destinations.some(
+    (dest) => dest.type === "worker" && typeof dest.uri === "string" && foldAscii(dest.uri) === workerName,
+  );
+  if (!coversHost(workersDevHost) && !coversWorker) {
+    violations.push(
+      `Access domain/destination matches neither "${workersDevHost}" nor Worker "${workerName}"`,
+    );
+  }
+  return violations;
+}
+
+/** Requires a non_identity policy to admit exactly the declared service tokens and nothing else. */
+function verifyServicePolicy(declared: ServiceTokenPolicySpec, live: LiveAccessPolicy): string[] {
+  const violations: string[] = [];
+  for (const key of ["require", "exclude"] as const) {
+    const rules = live[key];
+    if (Array.isArray(rules) && rules.length > 0) {
+      violations.push(`Unexpected "${key}" rules on service policy "${declared.id}"`);
     }
   }
 
-  return false;
+  const liveTokenIds = new Set<string>();
+  for (const rule of Array.isArray(live.include) ? live.include : []) {
+    const keys = Object.keys(rule);
+    const tokenId = rule.service_token?.token_id;
+    if (keys.length !== 1 || keys[0] !== "service_token" || typeof tokenId !== "string" || !tokenId) {
+      violations.push(`Unsupported rule on service policy "${declared.id}": "${keys.join(",")}"`);
+      continue;
+    }
+    liveTokenIds.add(tokenId);
+  }
+
+  const declaredTokenIds = new Set(declared.tokenIds);
+  for (const tokenId of liveTokenIds) {
+    if (!declaredTokenIds.has(tokenId)) {
+      violations.push(`Undeclared service token "${tokenId}" on service policy "${declared.id}"`);
+    }
+  }
+  for (const tokenId of declaredTokenIds) {
+    if (!liveTokenIds.has(tokenId)) {
+      violations.push(`Missing declared service token "${tokenId}" on service policy "${declared.id}"`);
+    }
+  }
+  return violations;
 }
 
 /**
  * Verifies a live Cloudflare Access self-hosted application and its policies against the fleet manifest.
- * Works identically for BOTH custom-domain AND workers.dev deployments.
+ * `accountSubdomain` is the account's live workers.dev subdomain; workers-dev fleets fail without it.
  */
 export function verifyAccessPolicy(
   appSpec: AppSpec,
   fleet: FleetManifest,
   liveApp: LiveAccessApp,
-  expectedSubdomain?: string,
+  accountSubdomain?: string,
 ): PolicyVerificationResult {
   const violations: string[] = [];
+
+  if (!appSpec.accessAppId || liveApp.id !== appSpec.accessAppId) {
+    violations.push(
+      `Access app id mismatch: expected "${appSpec.accessAppId ?? ""}", got "${String(liveApp.id ?? "")}"`,
+    );
+  }
 
   if (liveApp.type !== "self_hosted") {
     violations.push(`Expected Access app type "self_hosted", got "${String(liveApp.type)}"`);
@@ -170,9 +234,7 @@ export function verifyAccessPolicy(
     );
   }
 
-  if (!matchesAppDomain(appSpec, liveApp, expectedSubdomain)) {
-    violations.push(`Access domain/destination does not match "${expectedSubdomain ?? appSpec.hostname}"`);
-  }
+  violations.push(...verifyDestination(appSpec, fleet, liveApp, accountSubdomain));
 
   if (appSpec.allowedIdps !== undefined) {
     const liveIdps = Array.isArray(liveApp.allowed_idps) ? liveApp.allowed_idps : [];
@@ -266,11 +328,15 @@ export function verifyAccessPolicy(
       `Expected ${declaredServicePolicies.length} declared "non_identity" policy(ies), got ${nonIdentityPolicies.length}`,
     );
   } else {
-    const declaredIds = new Set(declaredServicePolicies.map((p) => p.id));
+    const declaredById = new Map(declaredServicePolicies.map((p) => [p.id, p]));
     for (const pol of nonIdentityPolicies) {
-      if (!pol.id || !declaredIds.has(pol.id)) {
+      const declared = pol.id ? declaredById.get(pol.id) : undefined;
+      if (!declared) {
         violations.push(`Undeclared non_identity policy id: "${String(pol.id ?? "")}"`);
+        continue;
       }
+      declaredById.delete(declared.id);
+      violations.push(...verifyServicePolicy(declared, pol));
     }
   }
 
@@ -289,6 +355,9 @@ export interface PlanDigestInput {
   readonly hostname: string;
   readonly accessAud: string;
   readonly pendingMigrations: readonly string[];
+  /** Content hash of every migration file, keyed by file name. */
+  readonly migrationDigests: Readonly<Record<string, string>>;
+  readonly wranglerConfigDigest: string | null;
   readonly migrationRisk: MigrationRisk;
 }
 
@@ -319,6 +388,8 @@ export function computePlanDigest(input: PlanDigestInput): string {
     hostname: input.hostname,
     accessAud: input.accessAud,
     pendingMigrations: [...input.pendingMigrations].sort(),
+    migrationDigests: input.migrationDigests,
+    wranglerConfigDigest: input.wranglerConfigDigest,
     migrationRisk: input.migrationRisk,
   };
   const canonicalJson = JSON.stringify(canonicalize(payload));
@@ -335,57 +406,38 @@ export interface MigrationClassification {
   readonly reasons: string[];
 }
 
-function stripSqlComments(sql: string): string {
-  return sql.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n]*/g, " ");
-}
-
-const DESTRUCTIVE_SQL_PATTERNS: readonly { readonly pattern: RegExp; readonly label: string }[] = [
-  { pattern: /\bDROP\s+TABLE\b/i, label: "DROP TABLE" },
-  { pattern: /\bDROP\s+COLUMN\b/i, label: "DROP COLUMN" },
-  { pattern: /\bALTER\s+TABLE\b[\s\S]*?\bRENAME\b/i, label: "ALTER TABLE ... RENAME" },
-  { pattern: /\bDELETE\s+FROM\b/i, label: "DELETE FROM" },
-];
-
 const ONE_WAY_DO_PATTERNS: readonly { readonly pattern: RegExp; readonly label: string }[] = [
   { pattern: /["']?deleted_classes["']?\s*:/i, label: "Durable Object deleted_classes" },
   { pattern: /["']?renamed_classes["']?\s*:/i, label: "Durable Object renamed_classes" },
+  { pattern: /["']?transferred_classes["']?\s*:/i, label: "Durable Object transferred_classes" },
   { pattern: /^-\s*.*class_name/m, label: "Removed Durable Object class_name binding" },
+  { pattern: /^- migration_history:/m, label: "Deployed Durable Object migration removed or rewritten" },
+  { pattern: /^\+ export_state:/m, label: "Durable Object export deleted, renamed, or transferred" },
 ];
 
 /**
- * Classifies pending SQL migrations and Wrangler config diffs.
- * Durable Object destructive changes return "one-way-do"; destructive SQL returns "one-way-sql".
+ * Classifies pending SQL migrations and Wrangler config diffs. Only statements known to be additive
+ * are additive: any other SQL is "one-way-sql", Durable Object lifecycle changes are "one-way-do",
+ * and inputs that could not be inspected (`unknownReasons`) are "one-way-unknown".
  */
 export function classifyMigrations(
   sqlFiles: readonly SqlMigrationFile[],
   wranglerConfigDiff = "",
+  unknownReasons: readonly string[] = [],
 ): MigrationClassification {
-  const reasons: string[] = [];
+  const doReasons = ONE_WAY_DO_PATTERNS.filter(({ pattern }) => pattern.test(wranglerConfigDiff)).map(
+    ({ label }) => label,
+  );
+  const sqlReasons = sqlFiles.flatMap((file) =>
+    findOneWaySql(file.content).map((reason) => `${file.name}: ${reason}`),
+  );
+  const reasons = [...doReasons, ...sqlReasons, ...unknownReasons];
 
-  for (const { pattern, label } of ONE_WAY_DO_PATTERNS) {
-    if (pattern.test(wranglerConfigDiff)) {
-      reasons.push(label);
-    }
-  }
-  if (reasons.length > 0) {
-    return { risk: "one-way-do", reasons };
-  }
+  if (doReasons.length > 0) return { risk: "one-way-do", reasons };
+  if (sqlReasons.length > 0) return { risk: "one-way-sql", reasons };
+  if (unknownReasons.length > 0) return { risk: "one-way-unknown", reasons };
 
-  for (const file of sqlFiles) {
-    const clean = stripSqlComments(file.content);
-    for (const { pattern, label } of DESTRUCTIVE_SQL_PATTERNS) {
-      if (pattern.test(clean)) {
-        reasons.push(`${file.name}: ${label}`);
-      }
-    }
-  }
-  if (reasons.length > 0) {
-    return { risk: "one-way-sql", reasons };
-  }
-
-  if (sqlFiles.length > 0) {
-    return { risk: "additive", reasons: sqlFiles.map((f) => `${f.name}: additive migration`) };
-  }
-
-  return { risk: "none", reasons: [] };
+  const additive = sqlFiles.map((file) => `${file.name}: additive migration`);
+  if (wranglerConfigDiff.trim()) additive.push("additive Durable Object change");
+  return { risk: additive.length > 0 ? "additive" : "none", reasons: additive };
 }

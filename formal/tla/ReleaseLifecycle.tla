@@ -22,8 +22,8 @@ VARIABLES
 vars == <<phase, cleanTree, digestMatched, tokenOk, policyOk, hasD1, d1Bookmarked, d1Restored, migrationRisk, allowOneWay, deployedVersion, receiptWritten, smokePassed, rollbackCrossedOneWay>>
 
 Phases == {"idle", "planned", "token_verified", "policy_verified", "bookmarked", "deployed", "verified", "rolled_back", "aborted"}
-Risks == {"none", "additive", "one-way-do", "one-way-sql"}
-IsOneWay(r) == r \in {"one-way-do", "one-way-sql"}
+Risks == {"none", "additive", "one-way-do", "one-way-sql", "one-way-unknown"}
+IsOneWay(r) == r \in {"one-way-do", "one-way-sql", "one-way-unknown"}
 
 Init ==
   /\ phase = "idle"

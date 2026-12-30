@@ -70,7 +70,8 @@ export interface AccessIdentity {
   readonly kind: "human";
   readonly email: string;
   readonly sub: string;
-  readonly authorKey: string;
+  /** Stable per-user key, or null when the token has no subject to derive one from. */
+  readonly authorKey: string | null;
   readonly issuedAt: number;
 }
 
@@ -114,7 +115,7 @@ export async function verifyAccessIdentity(
     if (!isValidAsciiEmailShape(email)) return null;
 
     const sub = typeof payload.sub === "string" ? payload.sub : "";
-    const authorKey = await computeAuthorKey(config.teamUrl, sub);
+    const authorKey = sub ? await computeAuthorKey(config.teamUrl, sub) : null;
     const issuedAt = parseIssuedAt(payload.iat);
 
     return {

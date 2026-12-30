@@ -1,17 +1,38 @@
-import { evaluateAppDrift, type LiveAppState } from "../drift.js";
+import { createCloudflareReader } from "../cloudflare.js";
+import { type AppDriftReport, evaluateAppDrift } from "../drift.js";
 import { CliError, EXIT_CODES } from "../exit-codes.js";
-import { findApp, loadManifestFile } from "../manifest.js";
-import { formatOutput, getStringFlag, type ParsedArgs } from "../output.js";
+import { verifySingleAccountToken } from "../guard.js";
+import { collectLiveState } from "../live-state.js";
+import { type AppSpec, type FleetManifest, findApp, isHostedApp, loadManifestFile } from "../manifest.js";
+import { assertKnownFlags, formatOutput, getBoolFlag, getStringFlag, type ParsedArgs } from "../output.js";
+import { defaultReceiptDir, readReceipt } from "../receipt.js";
+import { resolveAppDir } from "./plan.js";
 
-export function runDoctor(
-  args: ParsedArgs,
-  liveStates: Readonly<Record<string, LiveAppState>> = {},
-): { exitCode: number; stdout: string } {
+async function inspectApp(
+  app: AppSpec,
+  manifest: FleetManifest,
+  manifestPath: string,
+  apiToken: string,
+): Promise<AppDriftReport & { collectionErrors: string[] }> {
+  if (!isHostedApp(app.kind)) return { ...evaluateAppDrift(app, manifest, {}), collectionErrors: [] };
+  const { state, errors } = await collectLiveState(
+    app,
+    manifest,
+    resolveAppDir(manifestPath, app),
+    readReceipt(defaultReceiptDir(manifestPath), app, manifest),
+    createCloudflareReader(fetch, apiToken, manifest.accountId),
+    fetch,
+  );
+  return { ...evaluateAppDrift(app, manifest, state), collectionErrors: errors };
+}
+
+export async function runDoctor(args: ParsedArgs): Promise<{ exitCode: number; stdout: string }> {
+  assertKnownFlags(args, ["app", "live"]);
   const manifestPath = args.positionals[0];
   if (!manifestPath) {
     throw new CliError(
       "missing_manifest",
-      "Usage: appsgate doctor <manifest> [--app <appId>] [--output text|json]",
+      "Usage: appsgate doctor <manifest> [--app <appId>] [--live] [--output text|json]",
       EXIT_CODES.BAD_ARGS,
     );
   }
@@ -20,16 +41,50 @@ export function runDoctor(
   const appFilter = getStringFlag(args, "app");
   const apps = appFilter ? [findApp(manifest, appFilter)] : manifest.apps;
 
-  const reports = apps.map((app) => evaluateAppDrift(app, manifest, liveStates[app.id] ?? {}));
-  const ok = reports.every((r) => r.ok);
+  if (!getBoolFlag(args, "live")) {
+    return {
+      exitCode: EXIT_CODES.OK,
+      stdout: formatOutput(
+        args.output,
+        {
+          mode: "static-only",
+          manifestValid: true,
+          liveHealth: "uncollected",
+          client: manifest.client,
+          reports: apps.map((app) => ({ appId: app.id, status: "uncollected" })),
+        },
+        [
+          "STATIC-ONLY  The manifest is valid. No live state was collected; use --live to check it.",
+          ...apps.map((app) => `UNCOLLECTED  ${app.id}`),
+        ],
+      ),
+    };
+  }
 
-  const lines = reports.flatMap((r) => {
-    if (r.ok) return [`OK     ${r.appId}`];
-    return [`DRIFT  ${r.appId}`, ...r.findings.map((f) => `  - [${f.code}] ${f.message}`)];
-  });
+  const apiToken = process.env.CLOUDFLARE_API_TOKEN;
+  if (!apiToken) {
+    throw new CliError(
+      "missing_token",
+      "CLOUDFLARE_API_TOKEN environment variable is required for --live",
+      EXIT_CODES.AUTH,
+    );
+  }
+  const tokenCheck = await verifySingleAccountToken(apiToken, manifest.accountId);
+  if (!tokenCheck.ok) {
+    throw new CliError("token_guard_failed", tokenCheck.reason ?? "Token guard failed", EXIT_CODES.FORBIDDEN);
+  }
+
+  const reports = await Promise.all(apps.map((app) => inspectApp(app, manifest, manifestPath, apiToken)));
+  const ok = reports.every((report) => report.ok);
+  const labels = { healthy: "OK", drift: "DRIFT", unknown: "UNKNOWN", "not-managed": "NOT-MANAGED" } as const;
+  const lines = reports.flatMap((report) => [
+    `${labels[report.status].padEnd(12)} ${report.appId}`,
+    ...report.findings.map((f) => `  - [${f.severity}] [${f.code}] ${f.message}`),
+    ...report.collectionErrors.map((message) => `  - [collection] ${message}`),
+  ]);
 
   return {
     exitCode: ok ? EXIT_CODES.OK : EXIT_CODES.DRIFT,
-    stdout: formatOutput(args.output, { ok, client: manifest.client, reports }, lines),
+    stdout: formatOutput(args.output, { ok, mode: "live", client: manifest.client, reports }, lines),
   };
 }

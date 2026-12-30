@@ -155,6 +155,17 @@ describe("verifyAccessIdentity & verifyServiceTokenIdentity", () => {
     expect(identity?.issuedAt).toBeGreaterThan(0);
   });
 
+  it("derives distinct author keys per subject and none when the subject is missing or empty", async () => {
+    const cfg = parseAccessConfig(issuer.teamUrl, issuer.defaultAud, "127.0.0.1:8787");
+    if (!cfg) throw new Error("expected valid loopback config");
+    const identify = async (sub: string | null) =>
+      verifyAccessIdentity(makeReq(await issuer.signHumanJwt({ sub })), cfg);
+    const [a, b, empty, missing] = await Promise.all(["sub-a", "sub-b", "", null].map(identify));
+    expect(a?.authorKey).not.toBe(b?.authorKey);
+    expect(empty).toMatchObject({ email: "operator@acme.example.com", authorKey: null });
+    expect(missing).toMatchObject({ email: "operator@acme.example.com", authorKey: null });
+  });
+
   it("rejects oversized JWT, bad alg, wrong aud/iss, expired, wrong type, foreign key, and cookie-only requests", async () => {
     const cfg = parseAccessConfig(issuer.teamUrl, issuer.defaultAud, "127.0.0.1:8787");
     if (!cfg) throw new Error("expected valid loopback config");

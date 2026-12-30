@@ -24,6 +24,8 @@
   },
   "dependencies": {
     "@appsgate/gate": "workspace:*",
+    "jsonc-parser": "3.3.1",
+    "smol-toml": "1.9.1",
     "zod": "4.6.7"
   }
 }

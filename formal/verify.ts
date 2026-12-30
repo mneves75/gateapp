@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,12 @@ const MODELS = [
     cfg: "formal/tla/ReleaseLifecycle.cfg",
     snapshot: "formal/everystate/release-lifecycle.json",
     tlaTs: "formal/tla/ReleaseLifecycle.tla.ts",
+    tlaTsReplay: {
+      source: "release-lifecycle.ts",
+      target: "if (event.crossesOneWay || isOneWayRisk(state.migrationRisk)) {",
+      replacement: "if (event.crossesOneWay) {",
+      expectedInvariant: "rollbackNeverCrossesOneWay",
+    },
     bugReplays: [
       { variant: "skip-digest", expectedInvariant: "StaleDigestNeverApplies" },
       { variant: "rollback-one-way", expectedInvariant: "RollbackNeverCrossesOneWay" },
@@ -29,6 +35,13 @@ const MODELS = [
     cfg: "formal/tla/SetupOwnership.cfg",
     snapshot: "formal/everystate/setup-ownership.json",
     tlaTs: "formal/tla/SetupOwnership.tla.ts",
+    tlaTsReplay: {
+      source: "setup-ownership.ts",
+      target:
+        'state.phase !== "policy_verified" ||\n        !state.targetOwned ||\n        !state.audVerified ||\n        !state.policyVerified\n',
+      replacement: "!state.targetOwned\n",
+      expectedInvariant: "routeNeverActivatesBeforeAccessVerified",
+    },
     bugReplays: [
       { variant: "route-before-access", expectedInvariant: "NeverActivateRouteBeforeAccessVerified" },
       { variant: "mutate-foreign", expectedInvariant: "NeverMutateForeignResource" },
@@ -94,8 +107,7 @@ function runEverystate(tlaPath: string, cfgPath: string): EverystateResult {
   }
 }
 
-function runTlaTs(relPath: string): { ok: boolean; summary: string } {
-  const full = join(ROOT, relPath);
+function runTlaTs(full: string): { ok: boolean; summary: string; raw: string } {
   try {
     const stdout = execFileSync(TLA, ["-workers", "1", full], {
       cwd: ROOT,
@@ -107,18 +119,15 @@ function runTlaTs(relPath: string): { ok: boolean; summary: string } {
     const stats = /(\d+)\s+states generated,\s+(\d+)\s+distinct states found/.exec(stdout);
     return {
       ok,
+      raw: stdout,
       summary: ok
         ? `${stats?.[2] ?? "?"} distinct states, ${stats?.[1] ?? "?"} generated, 0 invariant violations.`
         : stdout.trim().split("\n").slice(-3).join(" | "),
     };
   } catch (err: unknown) {
     const e = err as { stdout?: string; stderr?: string; message?: string };
-    return {
-      ok: false,
-      summary:
-        `${e.stdout ?? ""}\n${e.stderr ?? ""}`.trim().split("\n").slice(0, 6).join(" | ") ||
-        String(e.message),
-    };
+    const raw = `${e.stdout ?? ""}\n${e.stderr ?? ""}`.trim();
+    return { ok: false, raw, summary: raw.split("\n").slice(0, 6).join(" | ") || String(e.message) };
   }
 }
 
@@ -199,12 +208,36 @@ for (const model of MODELS) {
     rmSync(tmpDir, { recursive: true, force: true });
   }
 
-  const tsRes = runTlaTs(model.tlaTs);
+  const tsRes = runTlaTs(join(ROOT, model.tlaTs));
   if (!tsRes.ok) {
     allOk = false;
     console.error(`FAIL  tla-ts ${model.tlaTs}: ${tsRes.summary}`);
   } else {
     console.log(`PASS  tla-ts ${model.tlaTs}: ${tsRes.summary}`);
+  }
+
+  // Negative control for the TypeScript models: weaken the real production guard in a throwaway copy.
+  const { source, target, replacement, expectedInvariant } = model.tlaTsReplay;
+  const copyDir = mkdtempSync(join(tmpdir(), "appsgate-formal-ts-"));
+  try {
+    cpSync(join(ROOT, "formal"), join(copyDir, "formal"), { recursive: true });
+    const sourcePath = join(copyDir, "formal", source);
+    const original = readFileSync(sourcePath, "utf8");
+    if (original.split(target).length !== 2) {
+      throw new Error(`tla-ts replay anchor must occur exactly once in ${source}: ${target}`);
+    }
+    writeFileSync(sourcePath, original.replace(target, replacement), "utf8");
+    const weakened = runTlaTs(join(copyDir, model.tlaTs));
+    if (weakened.ok || !weakened.raw.includes(`Invariant ${expectedInvariant} is violated`)) {
+      allOk = false;
+      console.error(
+        `MISSED tla-ts replay ${model.name}: expected ${expectedInvariant}, got ${weakened.summary}`,
+      );
+    } else {
+      console.log(`CAUGHT tla-ts replay ${model.name} -> ${expectedInvariant}`);
+    }
+  } finally {
+    rmSync(copyDir, { recursive: true, force: true });
   }
 }
 

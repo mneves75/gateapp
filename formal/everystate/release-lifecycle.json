@@ -3,12 +3,12 @@
   "spec": "formal/tla/ReleaseLifecycle.tla",
   "config": "formal/tla/ReleaseLifecycle.cfg",
   "result": "pass",
-  "distinctStates": 256,
-  "generatedStates": 440,
+  "distinctStates": 312,
+  "generatedStates": 528,
   "raw": {
     "status": "ok",
-    "generated": 440,
-    "distinct": 256,
+    "generated": 528,
+    "distinct": 312,
     "queue": 0,
     "depth": 9
   }

@@ -8,6 +8,9 @@ export interface ParsedArgs {
   readonly output: OutputFormat;
 }
 
+/** Flags that never take a value, so a following positional is not swallowed. */
+const BOOLEAN_FLAGS = new Set(["allow-one-way", "dry-run", "live"]);
+
 export function parseArgs(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [];
   const flags = new Map<string, string | boolean>();
@@ -28,7 +31,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
       } else {
         const name = arg.slice(2);
         const next = argv[i + 1];
-        if (next !== undefined && !next.startsWith("--")) {
+        if (!BOOLEAN_FLAGS.has(name) && next !== undefined && !next.startsWith("--")) {
           flags.set(name, next);
           i += 1;
         } else {
@@ -60,7 +63,21 @@ export function getStringFlag(args: ParsedArgs, name: string): string | undefine
 
 export function getBoolFlag(args: ParsedArgs, name: string): boolean {
   const val = args.flags.get(name);
-  return val === true || val === "true";
+  if (val === undefined || val === "false") return false;
+  if (val === true || val === "true") return true;
+  throw new CliError("bad_flag", `--${name} does not take the value "${val}"`, EXIT_CODES.BAD_ARGS);
+}
+
+/** Rejects misspelled flags, so a typo such as --dryrun cannot turn a preflight into a deploy. */
+export function assertKnownFlags(args: ParsedArgs, known: readonly string[]): void {
+  const unknown = [...args.flags.keys()].filter((name) => name !== "output" && !known.includes(name));
+  if (unknown.length > 0) {
+    throw new CliError(
+      "unknown_flag",
+      `Unknown flag(s): ${unknown.map((name) => `--${name}`).join(", ")}`,
+      EXIT_CODES.BAD_ARGS,
+    );
+  }
 }
 
 export function formatOutput(format: OutputFormat, payload: unknown, textLines: readonly string[]): string {

@@ -13,6 +13,7 @@ Author `formal/release-lifecycle.ts` and `formal/setup-ownership.ts` as pure Typ
 
 ## Consequences
 
-- Every state transition in `apply` and `rollback` is bound to checked invariants.
+- The release and setup steps in `apply` and `rollback` go through transition functions whose invariants are checked.
+- The checks cover the finite state machines only. They are not a proof of Cloudflare's APIs, Wrangler, or the CLI code that supplies the events; tests cover those.
 - Negative-control bug replays prove the model checker detects regressions.
 - Formal verification runs locally inside `pnpm run check` in seconds.

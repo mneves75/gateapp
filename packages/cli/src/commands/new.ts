@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deriveRateLimitNamespaceId } from "@appsgate/gate";
 import { CliError, EXIT_CODES } from "../exit-codes.js";
+import { escapeHtml } from "../hub.js";
 import { formatOutput, getStringFlag, type ParsedArgs } from "../output.js";
 
 export type ScaffoldKind = "gated-static" | "worker";
@@ -87,11 +88,8 @@ export function scaffoldApp(options: ScaffoldOptions): ScaffoldResult {
       join(options.outDir, "src", "index.ts"),
       `import { createStaticGateHandler } from "@appsgate/gate";
 
-export default createStaticGateHandler({
-  allowlist: {
-    allowlistDomains: ${JSON.stringify(allowlistDomains)},
-  },
-});
+// The allowlist comes from the ALLOWLIST_DOMAINS, ALLOWLIST_EMAILS, and ADMINS vars in wrangler.jsonc.
+export default createStaticGateHandler();
 `,
     ]);
     writes.push([
@@ -100,10 +98,10 @@ export default createStaticGateHandler({
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>${options.name}</title>
+  <title>${escapeHtml(options.name)}</title>
 </head>
 <body>
-  <h1>${options.name}</h1>
+  <h1>${escapeHtml(options.name)}</h1>
   <p>Protected static application scaffolded with appsgate.</p>
 </body>
 </html>

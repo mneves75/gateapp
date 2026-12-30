@@ -13,6 +13,8 @@ export const ServiceTokenPolicySchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
   commonNames: z.array(z.string().min(1)).min(1),
+  /** Exact Cloudflare service token IDs the live non_identity policy may include. */
+  tokenIds: z.array(z.string().trim().min(1)).min(1),
 });
 
 export const AppKindSchema = z.enum([
@@ -31,8 +33,8 @@ export const AppSpecSchema = z.object({
   hostname: z.string().regex(HOSTNAME, "invalid hostname"),
   workerName: z.string().regex(APP_ID).optional(),
   dir: z.string().min(1).optional(),
-  accessAppId: z.string().min(1).optional(),
-  accessAud: z.string().min(1).optional(),
+  accessAppId: z.string().trim().min(1).optional(),
+  accessAud: z.string().trim().min(1).optional(),
   rateLimitNamespaceId: z.number().int().min(1).max(999_999_999).optional(),
   publicReason: z.string().min(1).optional(),
   hasD1: z.boolean().optional(),
@@ -78,11 +80,11 @@ function isWorkersDevHostname(hostname: string): boolean {
   return hostname.toLowerCase().endsWith(".workers.dev");
 }
 
-function isHostedApp(kind: AppKind): boolean {
+export function isHostedApp(kind: AppKind): boolean {
   return kind === "worker" || kind === "gated-static" || kind === "public-static";
 }
 
-function isGatedApp(kind: AppKind): boolean {
+export function isGatedApp(kind: AppKind): boolean {
   return kind === "worker" || kind === "gated-static";
 }
 
@@ -144,15 +146,16 @@ export function validateManifest(input: unknown): ManifestValidationResult {
     }
     seenHosts.add(lowerHost);
 
-    if (app.workerName) {
-      if (seenWorkers.has(app.workerName)) {
+    const effectiveWorker = isHostedApp(app.kind) ? (app.workerName ?? app.id) : app.workerName;
+    if (effectiveWorker) {
+      if (seenWorkers.has(effectiveWorker)) {
         issues.push({
           code: "duplicate_worker_name",
           path: `${prefix}.workerName`,
-          message: `Duplicate workerName: ${app.workerName}`,
+          message: `Duplicate Worker name: ${effectiveWorker}`,
         });
       }
-      seenWorkers.add(app.workerName);
+      seenWorkers.add(effectiveWorker);
     }
 
     if (app.rateLimitNamespaceId !== undefined) {
@@ -272,6 +275,19 @@ export function loadManifestFile(manifestPath: string): FleetManifest {
   }
 
   return result.manifest;
+}
+
+/** Finds an app that this fleet deploys; companion and external-link entries are only listed. */
+export function findDeployableApp(manifest: FleetManifest, appId: string): AppSpec {
+  const app = findApp(manifest, appId);
+  if (!isHostedApp(app.kind)) {
+    throw new CliError(
+      "not_deployable",
+      `App "${appId}" has kind "${app.kind}", which appsgate does not deploy`,
+      EXIT_CODES.BAD_ARGS,
+    );
+  }
+  return app;
 }
 
 export function findApp(manifest: FleetManifest, appId: string): AppSpec {
