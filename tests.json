@@ -1,0 +1,64 @@
+{
+  "project": "gateapp",
+  "baseSha": "e58f569e5ca109413332c6eb6a1aff132599d157",
+  "targetVersion": "0.1.0",
+  "site": "https://gateapp.site",
+  "checks": [
+    {
+      "id": "fast-suite",
+      "command": "./init.sh fast",
+      "expected": "exit 0 (build, biome, tsc 3 projects, formal models, example validate, leak-check)",
+      "status": "passed",
+      "evidence": "Passed on 0.1.0 candidate: build, biome check (80 files, 0 issues), tsc 3 projects, verify:formal (everystate + tla-ts + all replays caught), validate:example (5 apps), leak-check (90 files, 0 violations); gitleaks 8.30.1 (history + dist + site/public): 0 leaks; pnpm audit --prod and full pnpm audit: 0 known vulnerabilities."
+    },
+    {
+      "id": "pure-node-tests",
+      "command": "pnpm exec vitest run test/guard.test.ts test/release.test.ts test/drift.test.ts test/cli.test.ts test/cli.e2e.test.ts test/gate.unit.test.ts && pnpm exec vitest run test/scripts.test.ts -t \"leak-check|counts only|calls timeouts\"",
+      "expected": "exit 0, all pure-Node suites pass",
+      "status": "passed",
+      "evidence": "143/143 passed across 6 files (cli 6, drift 19, gate.unit 13, release 27, guard 44, cli.e2e 34) + 7/7 pure-Node tests in test/scripts.test.ts; cli.test.ts expanded with FUNC-01 and workspace-packaging assertions."
+    },
+    {
+      "id": "cccc-complexity",
+      "command": "./init.sh cccc",
+      "expected": "exit 0, parse_error_count == 0",
+      "status": "passed",
+      "evidence": "cccc 1.8.0: 34 files, 276 functions, parse_error_count=0, cognitive median=1, p90=10, p95=19."
+    },
+    {
+      "id": "ui-polish-5-passes",
+      "command": "agent-browser QA across break-ui -> fix-layout-shift -> mobile-native -> improve-animations review -> emil-design-eng",
+      "expected": "0 horizontal overflow at 320/375/390/1440px, CLS=0, 0 console errors, safe areas & focus rings verified",
+      "status": "passed",
+      "evidence": "agent-browser QA: 16/16 checks (site + worst-case hub, light/dark, 320/375/390/1440px), overflow=false, cls=0, hasSkip=true, empty console. Physical hardware untested."
+    },
+    {
+      "id": "prune-tests",
+      "command": "mneves-prune-tests audit on test/",
+      "expected": "every retained test guards unique behavior or mutation anchor",
+      "status": "passed",
+      "evidence": "0 tests pruned; every retained test guards unique contract, security/regex boundary, or mutation anchor (71/71 unique mutant targets)."
+    },
+    {
+      "id": "full-check",
+      "command": "./init.sh check",
+      "expected": "exit 0 (includes real workerd gate.worker.test.ts, scripts.test.ts, and 100% mutants killed)",
+      "status": "pending",
+      "evidence": ""
+    },
+    {
+      "id": "security-gate-prod",
+      "command": "cross-model mneves-security deploy gate on frozen final tree",
+      "expected": "PASS verdict recorded in .scratch/security-gate/<commit>/production.{json,md}",
+      "status": "pending",
+      "evidence": ""
+    },
+    {
+      "id": "live-deploy-gateapp-site",
+      "command": "wrangler deploy --config site/wrangler.jsonc + live HTTP/header/negative-control/browser proof",
+      "expected": "https://gateapp.site/version.json == 0.1.0, security headers present, /wrangler.jsonc == 404, staging off",
+      "status": "pending",
+      "evidence": ""
+    }
+  ]
+}

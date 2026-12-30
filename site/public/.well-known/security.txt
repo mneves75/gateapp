@@ -1,0 +1,5 @@
+Contact: https://github.com/mneves75/gateapp/security/advisories/new
+Policy: https://github.com/mneves75/gateapp/blob/main/SECURITY.md
+Canonical: https://gateapp.site/.well-known/security.txt
+Preferred-Languages: en, pt-BR
+Expires: 2027-06-30T00:00:00Z

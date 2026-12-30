@@ -68,11 +68,24 @@ async function main(): Promise<void> {
 }
 
 main().catch((err: unknown) => {
-  const outputFlag = process.argv.includes("json") ? "json" : "text";
+  const args = process.argv.slice(2);
+  const outputFlag =
+    args.includes("--output=json") ||
+    args.some((arg: string, i: number) => arg === "--output" && args[i + 1] === "json")
+      ? "json"
+      : "text";
   if (err instanceof CliError) {
+    const issueLines =
+      err.code === "manifest_invalid" && Array.isArray(err.details)
+        ? err.details.map(
+            (issue: { path?: string; message?: string }) =>
+              `  - ${issue.path || "<root>"}: ${issue.message ?? "invalid"}`,
+          )
+        : [];
     process.stderr.write(
       formatOutput(outputFlag, { ok: false, code: err.code, message: err.message, details: err.details }, [
         `ERROR [${err.code}]: ${err.message}`,
+        ...issueLines,
       ]),
     );
     process.exitCode = err.exitCode;

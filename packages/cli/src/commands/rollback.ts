@@ -176,12 +176,20 @@ export async function executeRollback(
     };
   }
   const rolledBack = result.ok && result.restoredVersion === targetVersion;
-  const effectiveVersion = rolledBack ? targetVersion : (result.restoredVersion ?? "unknown");
+  const observedUnchanged = !rolledBack && result.restoredVersion === fromVersion;
+  const effectiveVersion = rolledBack
+    ? targetVersion
+    : observedUnchanged
+      ? fromVersion
+      : (result.restoredVersion ?? "unknown");
   const updated: ApplyReceipt = {
     ...receipt,
     deployedVersion: effectiveVersion,
+    // An unexpected or unknown live version invalidates the old rollback target and migration risk.
+    previousVersion: observedUnchanged || rolledBack ? receipt.previousVersion : null,
+    migrationRisk: observedUnchanged || rolledBack ? receipt.migrationRisk : "one-way-unknown",
     // The gate version was recorded for the version that is no longer live.
-    gateVersion: effectiveVersion === fromVersion ? receipt.gateVersion : null,
+    gateVersion: observedUnchanged ? receipt.gateVersion : null,
     rolledBack,
     rollbackError: rolledBack
       ? null

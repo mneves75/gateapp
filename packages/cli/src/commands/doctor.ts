@@ -5,7 +5,7 @@ import { verifySingleAccountToken } from "../guard.js";
 import { collectLiveState } from "../live-state.js";
 import { type AppSpec, type FleetManifest, findApp, isHostedApp, loadManifestFile } from "../manifest.js";
 import { assertKnownFlags, formatOutput, getBoolFlag, getStringFlag, type ParsedArgs } from "../output.js";
-import { defaultReceiptDir, readReceipt } from "../receipt.js";
+import { defaultReceiptDir, readMigrationBarrier, readReceipt } from "../receipt.js";
 import { resolveAppDir } from "./plan.js";
 
 async function inspectApp(
@@ -15,13 +15,30 @@ async function inspectApp(
   apiToken: string,
 ): Promise<AppDriftReport & { collectionErrors: string[] }> {
   if (!isHostedApp(app.kind)) return { ...evaluateAppDrift(app, manifest, {}), collectionErrors: [] };
+  const receiptDir = defaultReceiptDir(manifestPath);
+  let receipt = null;
+  let migrationBarrierPending = false;
+  let receiptError: string | undefined;
+  try {
+    receipt = readReceipt(receiptDir, app, manifest);
+  } catch (err) {
+    receiptError = err instanceof Error ? err.message : String(err);
+  }
+  try {
+    migrationBarrierPending = readMigrationBarrier(receiptDir, app, manifest) !== null;
+  } catch (err) {
+    const barrierMsg = err instanceof Error ? err.message : String(err);
+    receiptError = receiptError ? `${receiptError}; ${barrierMsg}` : barrierMsg;
+    migrationBarrierPending = true;
+  }
   const { state, errors } = await collectLiveState(
     app,
     manifest,
     resolveAppDir(manifestPath, app),
-    readReceipt(defaultReceiptDir(manifestPath), app, manifest),
+    receipt,
     createCloudflareReader(fetch, apiToken, manifest.accountId),
     fetch,
+    { migrationBarrierPending, receiptError },
   );
   return { ...evaluateAppDrift(app, manifest, state), collectionErrors: errors };
 }

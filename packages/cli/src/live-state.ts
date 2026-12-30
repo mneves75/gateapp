@@ -4,7 +4,7 @@ import type { CloudflareReader } from "./cloudflare.js";
 import type { LiveAppState, LiveProbe } from "./drift.js";
 import { CliError } from "./exit-codes.js";
 import type { FetchLike } from "./guard.js";
-import { type AppSpec, type FleetManifest, isGatedApp } from "./manifest.js";
+import { type AppSpec, type FleetManifest, isGatedApp, isHostedApp } from "./manifest.js";
 import type { ApplyReceipt } from "./receipt.js";
 import { loadWranglerConfig } from "./wrangler-config.js";
 
@@ -51,6 +51,7 @@ export async function collectLiveState(
   receipt: ApplyReceipt | null,
   reader: CloudflareReader,
   fetchFn: FetchLike,
+  extras: { readonly migrationBarrierPending?: boolean; readonly receiptError?: string } = {},
 ): Promise<{ state: LiveAppState; errors: string[] }> {
   const workerName = app.workerName ?? app.id;
   const isGated = isGatedApp(app.kind);
@@ -66,7 +67,7 @@ export async function collectLiveState(
   };
 
   const paths = new Set(["/", app.healthPath ?? "/"]);
-  if (isGated) paths.add(findAssetPath(appDir));
+  if (isHostedApp(app.kind)) paths.add(findAssetPath(appDir));
 
   const [accessApp, accountSubdomain, subdomain, deployments, anonymousProbes] = await Promise.all([
     isGated && app.accessAppId ? attempt(reader.accessApp(app.accessAppId)) : undefined,
@@ -92,6 +93,9 @@ export async function collectLiveState(
       expectedVersion: receipt?.deployedVersion,
       liveVersion,
       gateVersion: receiptIsLive ? (receipt.gateVersion ?? undefined) : undefined,
+      receiptSmokePassed: receiptIsLive ? receipt.smokePassed : undefined,
+      migrationBarrierPending: extras.migrationBarrierPending,
+      receiptError: extras.receiptError,
     },
   };
 }

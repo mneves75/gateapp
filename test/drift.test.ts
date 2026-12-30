@@ -55,11 +55,27 @@ describe("evaluateAppDrift", () => {
     expect(codes).toContain("stale_gate_version");
   });
 
+  it("reports failed smoke and pending migration barrier as drift, and invalid receipt as unknown", () => {
+    expect(evaluate({ receiptSmokePassed: false })).toMatchObject({
+      status: "drift",
+      findings: [expect.objectContaining({ code: "release_smoke_failed" })],
+    });
+    expect(evaluate({ migrationBarrierPending: true })).toMatchObject({
+      status: "drift",
+      findings: [expect.objectContaining({ code: "migration_barrier_pending" })],
+    });
+    expect(evaluate({ receiptError: "corrupt receipt" })).toMatchObject({
+      status: "unknown",
+      findings: [expect.objectContaining({ code: "receipt_invalid", severity: "unknown" })],
+    });
+  });
+
   it.each<[keyof LiveAppState, string]>([
     ["accessApp", "access_app_uncollected"],
     ["anonymousProbes", "probe_uncollected"],
     ["workersDevEnabled", "workers_dev_uncollected"],
     ["previewUrlsEnabled", "preview_urls_uncollected"],
+    ["expectedVersion", "missing_expected_version"],
     ["liveVersion", "live_version_uncollected"],
     ["gateVersion", "gate_version_uncollected"],
   ])("reports unknown, not healthy, when %s was not collected", (field, code) => {

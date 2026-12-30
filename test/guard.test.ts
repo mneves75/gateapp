@@ -109,6 +109,15 @@ describe("validateManifest", () => {
     expect(codes).toContain("missing_public_reason");
   });
 
+  it("rejects unknown manifest keys via strict schema validation", () => {
+    const fleet = makeFleet();
+    const withTypo = {
+      ...fleet,
+      apps: [{ ...firstApp(fleet), allowdIdps: ["google"] }],
+    };
+    expect(validateManifest(withTypo).ok).toBe(false);
+  });
+
   it("enforces hostname mode boundaries for custom-domain and workers-dev", () => {
     const badCustom = makeFleet({
       mode: "custom-domain",
@@ -384,13 +393,15 @@ describe("Wrangler config discovery", () => {
     expect(() => loadWranglerConfig(both)).toThrow(/Multiple Wrangler configs/);
   });
 
-  it("detects Durable Object deletes, renames, transfers, removed bindings, and rewritten history", () => {
+  it("detects Durable Object deletes, renames, transfers, additions, removed bindings, and rewritten history", () => {
     expect(risk(bound, bound)).toBe("none");
-    expect(risk(null, bound)).toBe("additive");
+    expect(risk(null, bound)).toBe("one-way-do");
     expect(risk(bound, { ...bound, migrations: [v1, { tag: "v2", new_classes: ["Other"] }] })).toBe(
-      "additive",
+      "one-way-do",
     );
-    expect(risk(bound, { ...bound, migrations: [v1, { tag: "v2", deleted_classes: [] }] })).toBe("additive");
+    expect(risk(bound, { ...bound, migrations: [v1, { tag: "v2", deleted_classes: [] }] })).toBe(
+      "one-way-do",
+    );
 
     for (const change of [
       { deleted_classes: ["Counter"] },
@@ -451,13 +462,28 @@ describe("validateWranglerRoutes", () => {
       const issues = validateWranglerRoutes(load({ ...validCustom, ...override }), app, fleet);
       expect(issues.join("; "), label).toContain(expected);
     }
-    const staticApp = { ...app, kind: "gated-static" as const };
-    const staticIssues = validateWranglerRoutes(
-      load({ ...validCustom, assets: { directory: "./public", run_worker_first: false } }),
-      staticApp,
+    for (const candidate of [app, { ...app, kind: "gated-static" as const }]) {
+      for (const assets of [
+        { directory: "./public", run_worker_first: false },
+        { directory: "./public" },
+        { directory: "./public", run_worker_first: ["/api/*"] },
+      ]) {
+        const issues = validateWranglerRoutes(load({ ...validCustom, assets }), candidate, fleet);
+        expect(issues.join("; "), `${candidate.kind} ${JSON.stringify(assets)}`).toContain(
+          "run_worker_first",
+        );
+      }
+    }
+    const badVars = validateWranglerRoutes(
+      load({
+        ...validCustom,
+        vars: { ACCESS_AUD: "SET_ACCESS_AUD", ACCESS_TEAM_URL: "https://other.cloudflareaccess.com" },
+      }),
+      app,
       fleet,
     );
-    expect(staticIssues.join("; "), "run_worker_first false").toContain("run_worker_first");
+    expect(badVars.join("; ")).toContain("ACCESS_AUD");
+    expect(badVars.join("; ")).toContain("ACCESS_TEAM_URL");
   });
 
   it("enforces workers-dev mode symmetrically", () => {
@@ -522,6 +548,7 @@ describe("collectPlanContext", () => {
       previousVersion: null,
       migrationRisk: "none",
       d1DatabaseName: "acme-portal-db",
+      d1DatabaseId: "local",
       migrations,
       wranglerConfig: { classes: [], migrations: [], exports: {} },
       gateVersion: null,
@@ -566,6 +593,13 @@ describe("collectPlanContext", () => {
 
     writeFileSync(join(appDir, "migrations/0001.sql"), "DROP TABLE something_else;");
     expect(collect().unknownReasons.join()).toContain("0001.sql was changed or removed");
+
+    writeFileSync(join(appDir, "migrations/0001.sql"), "DROP TABLE old;");
+    writeFileSync(
+      join(dir, ".instance/receipts/portal.json"),
+      JSON.stringify({ ...JSON.parse(receiptFor(applied)), d1DatabaseId: "other-db-id" }),
+    );
+    expect(collect().sqlFiles.map((f) => f.name)).toEqual(["0001.sql", "0002.sql"]);
   });
 
   it("flags missing, duplicate, binding-alias, and custom-pattern D1 configs as incomplete", () => {
@@ -614,5 +648,21 @@ describe("collectPlanContext", () => {
     ).collect();
     expect(pattern.migrationDiscoveryIncomplete).toBe(true);
     expect(pattern.unknownReasons.join()).toContain("migrations_pattern");
+
+    const customTable = setup(
+      { "0001.sql": "CREATE TABLE a (id TEXT);" },
+      {
+        d1_databases: [
+          {
+            binding: "DB",
+            database_name: "acme-portal-db",
+            database_id: "local",
+            migrations_table: "custom_migrations",
+          },
+        ],
+      },
+    ).collect();
+    expect(customTable.migrationDiscoveryIncomplete).toBe(true);
+    expect(customTable.unknownReasons.join()).toContain("migrations_table");
   });
 });

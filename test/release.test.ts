@@ -319,11 +319,17 @@ describe("executeApply smoke recovery", () => {
   ])("never records rolledBack when the rollback %s", async (_name, runRollback, error, observed) => {
     const { run, receipt } = setup();
     await expect(run({ smokeCheck: brokenSmoke, runRollback })).rejects.toThrow(/rolledBack=false/);
-    expect(receipt()).toMatchObject({ rolledBack: false, deployedVersion: observed, smokePassed: false });
+    expect(receipt()).toMatchObject({
+      rolledBack: false,
+      deployedVersion: observed,
+      previousVersion: null,
+      migrationRisk: "one-way-unknown",
+      smokePassed: false,
+    });
     expect(receipt()?.rollbackError).toContain(error);
   });
 
-  it("preserves observed version on failed manual rollback and blocks unknown live version", async () => {
+  it("invalidates rollback eligibility on unexpected observed version and blocks unknown live version", async () => {
     const { manifestPath, receiptDir, receipt } = setup();
     writeReceipt(receiptDir, {
       schemaVersion: 1,
@@ -372,7 +378,24 @@ describe("executeApply smoke recovery", () => {
         },
       ),
     ).rejects.toMatchObject({ code: "rollback_failed" });
-    expect(receipt()).toMatchObject({ deployedVersion: "v4", gateVersion: null, rolledBack: false });
+    expect(receipt()).toMatchObject({
+      deployedVersion: "v4",
+      previousVersion: null,
+      migrationRisk: "one-way-unknown",
+      gateVersion: null,
+      rolledBack: false,
+    });
+    await expect(
+      executeRollback(
+        { manifestPath, appId: "portal" },
+        {
+          fetchFn,
+          apiToken: "test-token",
+          receiptDir,
+          runRollback: async () => ({ ok: true, restoredVersion: "v2" }),
+        },
+      ),
+    ).rejects.toMatchObject({ code: "no_previous_version" });
 
     writeReceipt(receiptDir, { ...(receipt() as ApplyReceipt), deployedVersion: "unknown" });
     await expect(

@@ -251,6 +251,10 @@ writeFileSync("dist/build-env.json", JSON.stringify(process.env));
     ]);
     expectExit(rollback, 3);
     expect(rollback.stderr).toContain("rollback_blocked");
+
+    const doc = await cli.run(["doctor", cli.manifestPath, "--live", "--output", "json"]);
+    expectExit(doc, 5);
+    expect(doc.stdout).toContain("migration_barrier_pending");
   });
 
   it("rejects Wrangler route and exposure violations before running any command", async ({ cli }) => {
@@ -293,7 +297,7 @@ writeFileSync("dist/build-env.json", JSON.stringify(process.env));
     const v1 = { tag: "v1", new_sqlite_classes: ["Counter"] };
     cli.writeWranglerConfig({ durable_objects: { bindings: [counter] }, migrations: [v1] });
     await cli.commit("add durable object");
-    expectExit(await cli.planAndApply(), 0);
+    expectExit(await cli.planAndApply("--allow-one-way"), 0);
     expect((await cli.plan()).migrationRisk).toBe("none");
 
     cli.writeWranglerConfig({ migrations: [v1] });
@@ -468,6 +472,15 @@ describe.concurrent("compiled binary: doctor", () => {
     ).toBe(3);
     cli.state.accounts.push(OTHER_ACCOUNT_ID);
     expectExit(await doctor(cli, "--live"), 3);
+  });
+
+  it("isolates a corrupt receipt as unknown instead of aborting doctor", async ({ cli }) => {
+    cli.write(".instance/receipts/portal.json", "{not-json");
+    const res = await doctor(cli, "--live");
+    expectExit(res, 5);
+    const [report] = JSON.parse(res.stdout).reports;
+    expect(report.status).toBe("unknown");
+    expect(report.findings.map((f: { code: string }) => f.code)).toContain("receipt_invalid");
   });
 });
 

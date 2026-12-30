@@ -1,9 +1,9 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deriveRateLimitNamespaceId } from "@gateapp/gate";
 import { CliError, EXIT_CODES } from "../exit-codes.js";
 import { escapeHtml } from "../hub.js";
-import { formatOutput, getStringFlag, type ParsedArgs } from "../output.js";
+import { assertKnownFlags, formatOutput, getStringFlag, type ParsedArgs } from "../output.js";
 
 export type ScaffoldKind = "gated-static" | "worker";
 
@@ -34,7 +34,6 @@ export function scaffoldApp(options: ScaffoldOptions): ScaffoldResult {
   const accessTeamUrl = options.accessTeamUrl ?? "https://acme.cloudflareaccess.com";
   const allowlistDomains = options.allowlistDomains ?? ["acme.example.com"];
 
-  mkdirSync(join(options.outDir, "src"), { recursive: true });
   const writes: Array<[string, string]> = [];
 
   const basePkg = {
@@ -47,7 +46,7 @@ export function scaffoldApp(options: ScaffoldOptions): ScaffoldResult {
       dev: "wrangler dev",
     },
     dependencies: {
-      "@gateapp/gate": "^0.1.0",
+      "@gateapp/gate": "workspace:*",
       ...(options.kind === "worker" ? { hono: "^4.13.0" } : {}),
     },
     devDependencies: {
@@ -74,11 +73,11 @@ export function scaffoldApp(options: ScaffoldOptions): ScaffoldResult {
       ACCESS_TEAM_URL: accessTeamUrl,
       ACCESS_AUD: "SET_ACCESS_AUD",
       ALLOWLIST_DOMAINS: allowlistDomains.join(","),
+      SERVICE_TOKEN_COMMON_NAMES: "",
     },
   };
 
   if (options.kind === "gated-static") {
-    mkdirSync(join(options.outDir, "public"), { recursive: true });
     wranglerConfig.assets = {
       directory: "./public",
       binding: "ASSETS",
@@ -116,15 +115,44 @@ import {
   isAllowedEmail,
   parseAccessConfig,
   verifyAccessIdentity,
+  verifyServiceTokenIdentity,
 } from "@gateapp/gate";
 
 type Env = {
   ACCESS_TEAM_URL?: string;
   ACCESS_AUD?: string;
   ALLOWLIST_DOMAINS?: string;
+  SERVICE_TOKEN_COMMON_NAMES?: string;
 };
 
 const app = new Hono<{ Bindings: Env }>();
+
+function splitCsv(raw: string | undefined): string[] {
+  return (raw ?? "")
+    .split(",")
+    .map((item) => item.replace(/^[ \\t]+|[ \\t]+$/g, ""))
+    .filter(Boolean);
+}
+
+app.get("/healthz", async (c) => {
+  const url = new URL(c.req.url);
+  const config = parseAccessConfig(c.env.ACCESS_TEAM_URL, c.env.ACCESS_AUD, url.host);
+  if (!config) return c.text("Access gate misconfigured", 500);
+
+  const machine = await verifyServiceTokenIdentity(
+    c.req.raw,
+    config,
+    splitCsv(c.env.SERVICE_TOKEN_COMMON_NAMES),
+  );
+  if (machine) return c.json({ ok: true, principal: "service" });
+
+  const human = await verifyAccessIdentity(c.req.raw, config);
+  if (!human) return c.text("Unauthorized", 401);
+  if (!isAllowedEmail(human.email, { allowlistDomains: splitCsv(c.env.ALLOWLIST_DOMAINS) })) {
+    return c.text("Forbidden", 403);
+  }
+  return c.json({ ok: true, principal: "human" });
+});
 
 app.use("*", async (c, next) => {
   const url = new URL(c.req.url);
@@ -134,11 +162,7 @@ app.use("*", async (c, next) => {
   const identity = await verifyAccessIdentity(c.req.raw, config);
   if (!identity) return c.text("Unauthorized", 401);
 
-  const allowlistDomains = (c.env.ALLOWLIST_DOMAINS ?? "")
-    .split(",")
-    .map((d) => d.trim())
-    .filter(Boolean);
-  if (!isAllowedEmail(identity.email, { allowlistDomains })) {
+  if (!isAllowedEmail(identity.email, { allowlistDomains: splitCsv(c.env.ALLOWLIST_DOMAINS) })) {
     return c.text("Forbidden", 403);
   }
 
@@ -155,6 +179,20 @@ export default app;
 
   writes.push([join(options.outDir, "wrangler.jsonc"), `${JSON.stringify(wranglerConfig, null, 2)}\n`]);
 
+  const existing = writes.find(([path]) => existsSync(path));
+  if (existing) {
+    throw new CliError(
+      "target_exists",
+      `Refusing to overwrite existing scaffold file: ${existing[0]}`,
+      EXIT_CODES.FORBIDDEN,
+    );
+  }
+
+  mkdirSync(join(options.outDir, "src"), { recursive: true });
+  if (options.kind === "gated-static") {
+    mkdirSync(join(options.outDir, "public"), { recursive: true });
+  }
+
   for (const [path, content] of writes) {
     writeFileSync(path, content, "utf8");
   }
@@ -169,21 +207,32 @@ export default app;
 }
 
 export function runNew(args: ParsedArgs): { exitCode: number; stdout: string } {
+  assertKnownFlags(args, ["kind", "id", "name", "hostname", "out", "team-url", "allowlist-domain"]);
   const kind = (getStringFlag(args, "kind") ?? "gated-static") as ScaffoldKind;
   const id = getStringFlag(args, "id");
   const name = getStringFlag(args, "name") ?? id;
   const hostname = getStringFlag(args, "hostname");
   const outDir = getStringFlag(args, "out");
+  const accessTeamUrl = getStringFlag(args, "team-url");
+  const allowlistDomain = getStringFlag(args, "allowlist-domain");
 
   if ((kind !== "gated-static" && kind !== "worker") || !id || !name || !hostname || !outDir) {
     throw new CliError(
       "missing_args",
-      "Usage: gateapp new --kind gated-static|worker --id <id> --name <name> --hostname <host> --out <dir>",
+      "Usage: gateapp new --kind gated-static|worker --id <id> --name <name> --hostname <host> --out <dir> [--team-url <url>] [--allowlist-domain <domain>]",
       EXIT_CODES.BAD_ARGS,
     );
   }
 
-  const result = scaffoldApp({ kind, id, name, hostname, outDir });
+  const result = scaffoldApp({
+    kind,
+    id,
+    name,
+    hostname,
+    outDir,
+    accessTeamUrl,
+    allowlistDomains: allowlistDomain ? [allowlistDomain] : undefined,
+  });
   return {
     exitCode: EXIT_CODES.OK,
     stdout: formatOutput(args.output, { ok: true, ...result }, [

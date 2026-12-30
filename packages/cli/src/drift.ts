@@ -20,6 +20,9 @@ export interface LiveAppState {
   readonly expectedVersion?: string;
   readonly liveVersion?: string;
   readonly gateVersion?: string;
+  readonly receiptSmokePassed?: boolean;
+  readonly migrationBarrierPending?: boolean;
+  readonly receiptError?: string;
 }
 
 export interface DriftFinding {
@@ -139,8 +142,18 @@ export function evaluateAppDrift(
     error("preview_urls_enabled", `preview_urls is enabled on app "${manifestApp.id}"`);
   }
 
+  if (liveState.receiptError) {
+    unknown("receipt_invalid", liveState.receiptError);
+  }
+  if (liveState.migrationBarrierPending === true) {
+    error("migration_barrier_pending", `Unresolved one-way migration barrier exists for "${manifestApp.id}"`);
+  }
+  if (liveState.receiptSmokePassed === false) {
+    error("release_smoke_failed", `Last release smoke check failed for live version of "${manifestApp.id}"`);
+  }
+
   if (!liveState.expectedVersion) {
-    error("missing_expected_version", `Missing expectedVersion for app "${manifestApp.id}"`);
+    unknown("missing_expected_version", `Missing expectedVersion for app "${manifestApp.id}"`);
   }
   if (!liveState.liveVersion) {
     unknown("live_version_uncollected", "The version serving traffic was not determined");

@@ -187,11 +187,29 @@ export function applyD1Migrations(
 export async function deployWorker(
   target: WranglerTarget,
   env: CommandEnv,
+  reader?: CloudflareReader,
 ): Promise<{ ok: boolean; version: string; error?: string }> {
   const run = await runWrangler(target, ["deploy"], env);
   const version = /Current Version ID:\s*(\S+)/.exec(run.stdout)?.[1] ?? "";
   if (!run.ok) return { ok: false, version, error: run.stderr.trim() };
   if (!version) return { ok: false, version, error: "wrangler deploy succeeded but printed no version ID" };
+  if (reader) {
+    const deployments = await reader.workerDeployments(target.workerName);
+    if (deployments.trafficSplit) {
+      return {
+        ok: false,
+        version: deployments.activeVersion ?? version,
+        error: `live deployment shows a gradual traffic split after deploying ${version}`,
+      };
+    }
+    if (deployments.activeVersion !== version) {
+      return {
+        ok: false,
+        version: deployments.activeVersion ?? version,
+        error: `live version is ${deployments.activeVersion ?? "undetermined"} after deploy, expected ${version}`,
+      };
+    }
+  }
   return { ok: true, version };
 }
 

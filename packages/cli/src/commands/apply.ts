@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import {
   initialReleaseState,
   isOneWayRisk,
+  type MigrationRisk,
   type ReleaseEvent,
   type ReleaseState,
   transitionRelease,
@@ -56,6 +57,7 @@ import {
   type ApplyReceipt,
   clearMigrationBarrier,
   defaultReceiptDir,
+  type MigrationBarrier,
   readMigrationBarrier,
   readReceipt,
   writeMigrationBarrier,
@@ -112,6 +114,8 @@ interface Preflight {
   readonly plan: ReturnType<typeof buildPlan>;
   readonly context: PlanContext;
   readonly evidence: LiveEvidence;
+  readonly existingBarrier: MigrationBarrier | null;
+  readonly effectiveMigrationRisk: MigrationRisk;
   readonly release: ReleaseState;
   readonly setup: SetupState;
 }
@@ -157,10 +161,15 @@ export async function preflightApply(options: ApplyOptions, deps: ApplyDependenc
   const app = findDeployableApp(manifest, options.appId);
   const context = deps.collectPlanContext();
   const plan = buildPlan(options.manifestPath, options.appId, context);
+  const existingBarrier = readMigrationBarrier(deps.receiptDir, app, manifest);
+  const effectiveMigrationRisk =
+    existingBarrier && isOneWayRisk(existingBarrier.migrationRisk) && !isOneWayRisk(plan.migrationRisk)
+      ? existingBarrier.migrationRisk
+      : plan.migrationRisk;
 
   let release = initialReleaseState({
     hasD1: Boolean(app.hasD1),
-    migrationRisk: plan.migrationRisk,
+    migrationRisk: effectiveMigrationRisk,
     allowOneWay: Boolean(options.allowOneWay),
   });
   release = advanceRelease(release, { type: "plan" }, deps, { code: "state_error", exit: EXIT_CODES.DRIFT });
@@ -266,13 +275,20 @@ export async function preflightApply(options: ApplyOptions, deps: ApplyDependenc
       plan.migrationReasons,
     );
   }
+  if (existingBarrier && isOneWayRisk(existingBarrier.migrationRisk) && !options.allowOneWay) {
+    throw new CliError(
+      "one_way_blocked",
+      `unresolved one-way migration barrier (${existingBarrier.migrationRisk}) from plan ${existingBarrier.planDigest} requires --allow-one-way`,
+      EXIT_CODES.FORBIDDEN,
+    );
+  }
 
-  return { manifest, app, plan, context, evidence, release, setup };
+  return { manifest, app, plan, context, evidence, existingBarrier, effectiveMigrationRisk, release, setup };
 }
 
 export async function executeApply(options: ApplyOptions, deps: ApplyDependencies): Promise<ApplyReceipt> {
   const preflight = await preflightApply(options, deps);
-  const { manifest, app, plan, context, evidence } = preflight;
+  const { manifest, app, plan, context, evidence, effectiveMigrationRisk } = preflight;
   let { release, setup } = preflight;
   const isGated = isGatedApp(app.kind);
   const appDir = resolveAppDir(options.manifestPath, app);
@@ -280,11 +296,6 @@ export async function executeApply(options: ApplyOptions, deps: ApplyDependencie
 
   // A release that could not be recorded must not start.
   mkdirSync(deps.receiptDir, { recursive: true });
-  const existingBarrier = readMigrationBarrier(deps.receiptDir, app, manifest);
-  const effectiveMigrationRisk =
-    existingBarrier && isOneWayRisk(existingBarrier.migrationRisk) && !isOneWayRisk(plan.migrationRisk)
-      ? existingBarrier.migrationRisk
-      : plan.migrationRisk;
 
   return await withTempDir("gateapp-wrangler-", async (wranglerHome) => {
     const env = wranglerEnv(wranglerHome, deps.apiToken, manifest.accountId);
@@ -332,6 +343,7 @@ export async function executeApply(options: ApplyOptions, deps: ApplyDependencie
         workerName: plan.workerName,
         accountId: manifest.accountId,
         d1DatabaseName,
+        d1DatabaseId: context.d1DatabaseId ?? null,
         planDigest: plan.planDigest,
         migrationRisk: plan.migrationRisk,
         d1Bookmark,
@@ -414,6 +426,8 @@ export async function executeApply(options: ApplyOptions, deps: ApplyDependencie
       }
     }
 
+    const observedUnexpected =
+      rollbackAttempted && !rolledBack && rollbackObservedVersion !== deployed.version;
     const deployedVersion =
       rolledBack && evidence.previousVersion
         ? evidence.previousVersion
@@ -431,9 +445,10 @@ export async function executeApply(options: ApplyOptions, deps: ApplyDependencie
       commitSha: plan.commitSha,
       planDigest: plan.planDigest,
       deployedVersion,
-      previousVersion: evidence.previousVersion,
-      migrationRisk: effectiveMigrationRisk,
+      previousVersion: observedUnexpected ? null : evidence.previousVersion,
+      migrationRisk: observedUnexpected ? "one-way-unknown" : effectiveMigrationRisk,
       d1DatabaseName,
+      d1DatabaseId: context.d1DatabaseId ?? null,
       migrations: [...context.migrations],
       wranglerConfig: context.durableObjects,
       gateVersion:
@@ -565,7 +580,7 @@ function createDefaultDependencies(
     captureD1Bookmark: (dbName, env) => captureD1Bookmark(target(), dbName, env),
     runBuild: (_dir, env) => buildApp(target(), env),
     runMigrations: (dbName, env) => applyD1Migrations(target(), dbName, env),
-    runDeploy: (_dir, env) => deployWorker(target(), env),
+    runDeploy: (_dir, env) => deployWorker(target(), env, reader),
     runRollback: (_dir, version, env) => rollbackWorker(target(), version, env, reader),
     async smokeCheck(url, authenticated) {
       const response = await fetch(url, {
@@ -574,6 +589,12 @@ function createDefaultDependencies(
         signal: AbortSignal.timeout(20_000),
       });
       await response.body?.cancel();
+      if (!authenticated && isGated && response.status === 302) {
+        const location = response.headers.get("location") ?? "";
+        if (!location.startsWith(`${manifest.accessTeamUrl}/`) && location !== manifest.accessTeamUrl) {
+          return 502;
+        }
+      }
       return response.status;
     },
     onStep: output === "text" ? (step) => process.stderr.write(`  ok ${step}\n`) : undefined,

@@ -2,7 +2,7 @@
 
 Fail-closed Cloudflare Access verification kit, fleet deployment CLI, and formal verification suite for multi-app Cloudflare accounts.
 
-Website: [gateapp.site](https://gateapp.site)
+Website: [gateapp.site](https://gateapp.site) · Repository: [github.com/mneves75/gateapp](https://github.com/mneves75/gateapp)
 
 > **Non-affiliation notice:** `gateapp` is an independent open-source project released under the MIT License. It is not affiliated with, endorsed by, or sponsored by Cloudflare, Inc.
 
@@ -23,6 +23,8 @@ Centralizing dozens of internal apps behind a single reverse-proxy Worker create
 | [`gateapp`](./packages/cli)        | Fleet CLI: `validate`, `plan`, `apply`, `doctor`, `rollback`, `new`, and `hub build`.                                                                  |
 
 ## Quick Start
+
+`@gateapp/gate` and `gateapp` are currently resolved from this repository's `pnpm` workspace and are not yet published to the public npm registry.
 
 ```sh
 pnpm install
@@ -50,7 +52,7 @@ gateapp apply gateapp.fleet.json --app portal --digest <sha256> --account <accou
 gateapp apply gateapp.fleet.json --app portal --digest <sha256> --account <accountId>
 ```
 
-`apply` recomputes the plan and exits with code `3` before any network request if the digest is stale. `--dry-run` runs every read-only check and stops before the build. App directories and receipts (`.instance/receipts/<appId>.json`) are resolved relative to the manifest; keep `.instance/` in the fleet repository's `.gitignore`.
+`apply` recomputes the plan and exits with code `3` before any network request if the digest is stale. `--dry-run` runs every read-only check and stops before the build. App directories and receipts (`.instance/receipts/<appId>.json`, plus `<appId>.migration-barrier.json` while a one-way release is unresolved) are resolved relative to the manifest; keep `.instance/` in the fleet repository's `.gitignore`.
 
 | Environment variable                             | Used by                                  |
 | ------------------------------------------------ | ---------------------------------------- |

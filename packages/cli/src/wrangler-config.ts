@@ -5,7 +5,7 @@ import { type ParseError, parse as parseJsonc } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
 import { z } from "zod";
 import { CliError, EXIT_CODES } from "./exit-codes.js";
-import type { AppSpec, FleetManifest } from "./manifest.js";
+import { type AppSpec, type FleetManifest, isGatedApp } from "./manifest.js";
 
 const CONFIG_NAMES = ["wrangler.json", "wrangler.jsonc", "wrangler.toml"] as const;
 const DESTRUCTIVE_MIGRATION_KEYS = ["deleted_classes", "renamed_classes", "transferred_classes"] as const;
@@ -30,6 +30,7 @@ export interface WranglerConfig {
   readonly workersDev: boolean | null;
   readonly previewUrls: boolean | null;
   readonly runWorkerFirst: boolean | null;
+  readonly vars: Readonly<Record<string, string>>;
   readonly hasInvalidRoutes: boolean;
   readonly rawRoutes: readonly unknown[];
 }
@@ -109,6 +110,11 @@ export function loadWranglerConfig(appDir: string): WranglerConfig | null {
   const config = parseConfigText(path, text);
   const build = isRecord(config.build) ? config.build : {};
   const assets = isRecord(config.assets) ? config.assets : {};
+  const rawVars = isRecord(config.vars) ? config.vars : {};
+  const vars: Record<string, string> = {};
+  for (const [key, value] of Object.entries(rawVars)) {
+    if (typeof value === "string") vars[key] = value;
+  }
 
   return {
     path,
@@ -121,6 +127,7 @@ export function loadWranglerConfig(appDir: string): WranglerConfig | null {
     workersDev: typeof config.workers_dev === "boolean" ? config.workers_dev : null,
     previewUrls: typeof config.preview_urls === "boolean" ? config.preview_urls : null,
     runWorkerFirst: typeof assets.run_worker_first === "boolean" ? assets.run_worker_first : null,
+    vars,
     hasInvalidRoutes: config.routes !== undefined && !Array.isArray(config.routes),
     rawRoutes: [
       ...(config.route !== undefined ? [config.route] : []),
@@ -179,8 +186,20 @@ export function validateWranglerRoutes(
   if (config.previewUrls !== false) {
     violations.push("preview_urls must be explicitly set to false");
   }
-  if (app.kind === "gated-static" && config.assetsDirectory !== null && config.runWorkerFirst !== true) {
-    violations.push("assets.run_worker_first must be true for gated-static apps");
+  if (isGatedApp(app.kind) && config.assetsDirectory !== null && config.runWorkerFirst !== true) {
+    violations.push("assets.run_worker_first must be true for gated apps with assets");
+  }
+  if (isGatedApp(app.kind)) {
+    if (config.vars.ACCESS_AUD !== undefined && config.vars.ACCESS_AUD !== app.accessAud) {
+      violations.push("vars.ACCESS_AUD does not match manifest accessAud");
+    }
+    if (
+      config.vars.ACCESS_TEAM_URL !== undefined &&
+      config.vars.ACCESS_TEAM_URL.replace(/\/+$/, "").toLowerCase() !==
+        manifest.accessTeamUrl.replace(/\/+$/, "").toLowerCase()
+    ) {
+      violations.push("vars.ACCESS_TEAM_URL does not match manifest accessTeamUrl");
+    }
   }
   if (config.hasInvalidRoutes) {
     violations.push("routes must be an array");

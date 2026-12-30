@@ -9,7 +9,8 @@
 - `formal/`: executable state machines imported directly by the CLI, checked with `everystate` and `tla`.
 - `docs/`: architecture, threat model, handover runbook, and ADRs `0001`–`0005`.
 - `examples/acme-client/`: fictional reference fleet covering all five app shapes.
-- `site/`: static zero-tracker landing page.
+- `site/`: static zero-tracker landing page (`site/public/` deployed to `https://gateapp.site` with `site/public/_headers` and `site/public/version.json`).
+- `init.sh`, `tests.json`, `progress.md`: repeatable harness (`fast`, `check`, `cccc`, `serve-site`) and task verification tracking.
 
 ## Non-Negotiable Rules
 
@@ -31,3 +32,4 @@
 - `pnpm run verify:formal` — runs `everystate` and `tla-ts` formal checks.
 - `pnpm run mutate` — applies the mutants in `scripts/mutations.mjs` in memory and fails if any survives or is invalid. Set `GATEAPP_MUTATE_CONCURRENCY` to lower the load.
 - `pnpm run leak-check` — verifies zero real emails, non-placeholder account IDs or AUDs, private keys, or externally denylisted terms.
+- `./init.sh fast|check|cccc|serve-site` — repeatable setup and verification wrapper.

@@ -23,7 +23,10 @@ const CONFIG = join(ROOT, "scripts", "vitest.mutant.config.mjs");
 const CONCURRENCY = Number(process.env.GATEAPP_MUTATE_CONCURRENCY ?? 6);
 const TIMEOUT_MS = 90_000;
 /** Failures that show the mutant broke the program instead of a test noticing wrong behavior. */
-const NOT_A_KILL = /SyntaxError|ReferenceError|Transform failed|Failed to load|Cannot find module|timed out/i;
+const NOT_A_KILL =
+  /SyntaxError|ReferenceError|TypeError|Transform failed|Failed to load|Cannot find module|timed out/i;
+/** Positive evidence that a test assertion disagreed with the mutated code. */
+const ASSERTION_FAILURE = /\b(?:AssertionError|ERR_ASSERTION)\b|expected\s+.+\s+to\b/i;
 
 /**
  * Classifies one mutated run against the baseline of the same test file.
@@ -47,7 +50,10 @@ export function classifyRun(run, baselineTotal) {
       ? { verdict: "SURVIVED", reason: "every test passed" }
       : { verdict: "INVALID", reason: `exit ${run.exitCode} without a failed test` };
   }
-  const genuine = failed.find((test) => !NOT_A_KILL.test((test.failureMessages[0] ?? "").split("\n")[0]));
+  const genuine = failed.find((test) => {
+    const firstLine = (test.failureMessages[0] ?? "").split("\n")[0];
+    return !NOT_A_KILL.test(firstLine) && ASSERTION_FAILURE.test(firstLine);
+  });
   if (run.exitCode !== 1 || !genuine) {
     return { verdict: "INVALID", reason: (failed[0].failureMessages[0] ?? "").split("\n")[0] };
   }

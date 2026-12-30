@@ -412,6 +412,8 @@ const ONE_WAY_DO_PATTERNS: readonly { readonly pattern: RegExp; readonly label: 
   { pattern: /["']?transferred_classes["']?\s*:/i, label: "Durable Object transferred_classes" },
   { pattern: /^-\s*.*class_name/m, label: "Removed Durable Object class_name binding" },
   { pattern: /^- migration_history:/m, label: "Deployed Durable Object migration removed or rewritten" },
+  { pattern: /^\+ migration:/m, label: "Durable Object migration added (blocks Worker rollback)" },
+  { pattern: /^\+ export:/m, label: "Durable Object export added (blocks Worker rollback)" },
   { pattern: /^\+ export_state:/m, label: "Durable Object export deleted, renamed, or transferred" },
 ];
 

@@ -169,6 +169,9 @@ describe("mutation runner classification", async () => {
     expect(verdict([assertion, ["passed"]], { exitCode: 134 })).toBe("INVALID");
     expect(verdict([["passed"], ["passed"]])).toBe("INVALID");
     expect(verdict([["failed", "ReferenceError: x is not defined"], ["passed"]])).toBe("INVALID");
+    expect(verdict([["failed", "TypeError: Cannot read properties of undefined"], ["passed"]])).toBe(
+      "INVALID",
+    );
     expect(verdict([["failed", "Error: Test timed out in 30000ms."], ["passed"]])).toBe("INVALID");
   });
 

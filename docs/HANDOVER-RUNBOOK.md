@@ -29,6 +29,16 @@ For interactive local development across multiple client accounts, you can bind 
 4. Revoke the previous API token in the Cloudflare dashboard.
 5. Run the same `doctor --live` command with the revoked token and confirm it exits with code `3`.
 
+### Compromised Device or Credential Response
+
+If an operator workstation is lost, stolen, or a credential may have been exposed:
+
+1. Immediately revoke every active `CLOUDFLARE_API_TOKEN` issued to that person or device in the Cloudflare dashboard.
+2. Revoke local `cf` and `wrangler` OAuth sessions/authorizations in the Cloudflare dashboard (My Profile → Authentication / API Tokens).
+3. Rotate any exposed Cloudflare Access service tokens (`Client ID` / `Client Secret`) and remove the old client IDs from each affected app's allowlist and Access policy.
+4. Review the Cloudflare Account Audit Log for unexpected Worker deployments, route changes, Access policy edits, DNS changes, or D1 actions during the exposure window.
+5. Require full-disk encryption (e.g., FileVault) and an automatic screen lock on every workstation with production Cloudflare access.
+
 ## 2. Clean-Machine Takeover Drill
 
 1. Clone the fleet repository onto a clean workstation with Node `>=26 <27` and `pnpm`.
@@ -38,7 +48,7 @@ For interactive local development across multiple client accounts, you can bind 
    ```sh
    gateapp validate gateapp.fleet.json --output json
    ```
-4. Restore `.instance/receipts/<appId>.json` from encrypted backup storage. Receipts hold the last recorded `deployedVersion`, `previousVersion`, `migrationRisk`, and `d1Bookmark`, and are never committed to Git.
+4. Restore the full `.instance/receipts/` directory from encrypted backup storage (both `<appId>.json` receipts and any `<appId>.migration-barrier.json` files). Receipts hold the last recorded `deployedVersion`, `previousVersion`, `migrationRisk`, `d1DatabaseId`, and `d1Bookmark`; barriers block rollback after a failed one-way release until reconciled. Never commit `.instance/` to Git.
 5. Export a single-account `CLOUDFLARE_API_TOKEN` and check live drift across every app:
 
    ```sh
@@ -61,10 +71,11 @@ For interactive local development across multiple client accounts, you can bind 
 ### Rehearsal Steps
 
 1. Locate the latest receipt bookmark: `d1Bookmark` in `.instance/receipts/<appId>.json`.
-2. Perform a dry-run export or restore into a **separate staging database** first — never overwrite production blindly.
+2. Export the database before testing a restore into a **separate staging database** — D1 Time Travel restores in place and cannot clone to another database:
 
    ```sh
    wrangler d1 time-travel info <database-name>
+   wrangler d1 export <database-name> --remote --output=backup.sql
    ```
 3. Record the restore command, elapsed time, and row-count verification in your operations log.
 4. Only after explicit incident sign-off, run `wrangler d1 time-travel restore <database-name> --bookmark <d1Bookmark>`.
@@ -94,4 +105,4 @@ It exits with code `3` and changes nothing in these cases:
 - `no_previous_version`: the receipt has no earlier version, for example after a first deploy or an earlier rollback.
 - `rollback_blocked`: the release risk is `one-way-do`, `one-way-sql`, or `one-way-unknown`. Fix forward with a new reviewed commit and an explicit recovery migration.
 
-If the rollback itself fails, the command exits with code `8` and the receipt records `rolledBack: false` with the reason in `rollbackError`. Run `gateapp doctor gateapp.fleet.json --app <appId> --live` to see what is serving.
+If the rollback fails with an unexpected or undetermined live version, the receipt records `deployedVersion` as the observed version (or `"unknown"`), sets `previousVersion: null` and `migrationRisk: "one-way-unknown"`, and blocks further rollbacks until reconciled. Run `gateapp doctor gateapp.fleet.json --app <appId> --live` to inspect what is serving.

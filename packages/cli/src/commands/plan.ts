@@ -31,6 +31,8 @@ export interface PlanContext {
   readonly unknownReasons: readonly string[];
   /** True when D1 migration discovery was incomplete or ambiguous; blocks apply even with --allow-one-way. */
   readonly migrationDiscoveryIncomplete?: boolean;
+  /** Configured D1 database_id from Wrangler, used to bind migration receipts to the right database. */
+  readonly d1DatabaseId?: string | null;
   /** Route or exposure violations detected in the Wrangler config against the fleet manifest. */
   readonly wranglerRouteViolations?: readonly string[];
 }
@@ -59,12 +61,27 @@ function readMigrations(
   appDir: string,
   config: WranglerConfig | null,
   receipt: ApplyReceipt | null,
-): Pick<PlanContext, "sqlFiles" | "migrations" | "unknownReasons" | "migrationDiscoveryIncomplete"> {
+): Pick<
+  PlanContext,
+  "sqlFiles" | "migrations" | "unknownReasons" | "migrationDiscoveryIncomplete" | "d1DatabaseId"
+> {
   if (!app.hasD1) {
-    return { sqlFiles: [], migrations: [], unknownReasons: [], migrationDiscoveryIncomplete: false };
+    return {
+      sqlFiles: [],
+      migrations: [],
+      unknownReasons: [],
+      migrationDiscoveryIncomplete: false,
+      d1DatabaseId: null,
+    };
   }
   if (!config) {
-    return { sqlFiles: [], migrations: [], unknownReasons: [], migrationDiscoveryIncomplete: true };
+    return {
+      sqlFiles: [],
+      migrations: [],
+      unknownReasons: [],
+      migrationDiscoveryIncomplete: true,
+      d1DatabaseId: null,
+    };
   }
 
   const unknownReasons: string[] = [];
@@ -78,6 +95,7 @@ function readMigrations(
       migrations: [],
       unknownReasons: [`D1 database "${app.d1DatabaseName}" not declared in Wrangler d1_databases`],
       migrationDiscoveryIncomplete: true,
+      d1DatabaseId: null,
     };
   }
   if (matches.length > 1) {
@@ -86,6 +104,7 @@ function readMigrations(
       migrations: [],
       unknownReasons: [`D1 database "${app.d1DatabaseName}" matches multiple Wrangler d1_databases entries`],
       migrationDiscoveryIncomplete: true,
+      d1DatabaseId: null,
     };
   }
   const binding = matches[0];
@@ -97,7 +116,14 @@ function readMigrations(
         `D1 database "${app.d1DatabaseName}" matched only by binding name (database_name is "${String(binding?.database_name ?? "")}")`,
       ],
       migrationDiscoveryIncomplete: true,
+      d1DatabaseId: null,
     };
+  }
+  const d1DatabaseId =
+    typeof binding.database_id === "string" && binding.database_id.trim() ? binding.database_id.trim() : null;
+  if (binding.migrations_table !== undefined) {
+    unknownReasons.push("custom D1 migrations_table is not supported");
+    migrationDiscoveryIncomplete = true;
   }
   if (binding.migrations_pattern !== undefined) {
     unknownReasons.push("custom D1 migrations_pattern is not supported");
@@ -109,6 +135,7 @@ function readMigrations(
       migrations: [],
       unknownReasons: [...unknownReasons, "invalid D1 migrations_dir in Wrangler config"],
       migrationDiscoveryIncomplete: true,
+      d1DatabaseId,
     };
   }
   const customDir = binding.migrations_dir;
@@ -126,12 +153,17 @@ function readMigrations(
       migrations: [],
       unknownReasons: [...unknownReasons, `D1 migrations directory is missing or unreadable: ${dir}`],
       migrationDiscoveryIncomplete: true,
+      d1DatabaseId,
     };
   }
 
   const migrations = files.map(({ name, content }) => ({ name, sha256: sha256(content) }));
   const current = new Map(migrations.map(({ name, sha256: hash }) => [name, hash]));
-  const applied = receipt && receipt.d1DatabaseName === app.d1DatabaseName ? receipt.migrations : [];
+  const sameLedger =
+    receipt !== null &&
+    receipt.d1DatabaseName === app.d1DatabaseName &&
+    (receipt.d1DatabaseId ?? null) === d1DatabaseId;
+  const applied = sameLedger ? receipt.migrations : [];
   for (const { name, sha256: hash } of applied) {
     if (current.get(name) !== hash) {
       unknownReasons.push(`applied migration ${name} was changed or removed since the last receipt`);
@@ -143,6 +175,7 @@ function readMigrations(
     migrations,
     unknownReasons,
     migrationDiscoveryIncomplete,
+    d1DatabaseId,
   };
 }
 
@@ -157,7 +190,7 @@ export function collectPlanContext(
   const receipt = readReceipt(receiptDir, app, manifest);
   const config = loadWranglerConfig(appDir);
   const durableObjects = config?.durableObjects ?? NO_DURABLE_OBJECTS;
-  const { sqlFiles, migrations, unknownReasons, migrationDiscoveryIncomplete } = readMigrations(
+  const { sqlFiles, migrations, unknownReasons, migrationDiscoveryIncomplete, d1DatabaseId } = readMigrations(
     app,
     appDir,
     config,
@@ -174,6 +207,7 @@ export function collectPlanContext(
     durableObjects,
     unknownReasons: config ? unknownReasons : [...unknownReasons, `no Wrangler config found in ${appDir}`],
     migrationDiscoveryIncomplete,
+    d1DatabaseId,
     wranglerRouteViolations,
   };
 }

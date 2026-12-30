@@ -199,6 +199,7 @@ export const MUTATIONS = [
       "if (!binding || binding.database_name !== app.d1DatabaseName) {",
       "if (!binding) {",
     ],
+    ["plan ignores custom migrations_table", "if (binding.migrations_table !== undefined) {", "if (false) {"],
   ]),
 
   ...define("packages/cli/src/wrangler-config.ts", "test/guard.test.ts", [
@@ -215,6 +216,16 @@ export const MUTATIONS = [
     [
       "wrangler route guard allows preview_urls enabled",
       "if (config.previewUrls !== false) {",
+      "if (false) {",
+    ],
+    [
+      "wrangler route guard skips run_worker_first on gated workers with assets",
+      "if (isGatedApp(app.kind) && config.assetsDirectory !== null && config.runWorkerFirst !== true) {",
+      "if (false) {",
+    ],
+    [
+      "wrangler route guard ignores ACCESS_AUD mismatch",
+      "if (config.vars.ACCESS_AUD !== undefined && config.vars.ACCESS_AUD !== app.accessAud) {",
       "if (false) {",
     ],
   ]),
@@ -273,6 +284,11 @@ export const MUTATIONS = [
       "if (barrier && isOneWayRisk(barrier.migrationRisk)) {",
       "if (false) {",
     ],
+    [
+      "rollback keeps stale previousVersion on unexpected live version",
+      "previousVersion: observedUnchanged || rolledBack ? receipt.previousVersion : null,",
+      "previousVersion: receipt.previousVersion,",
+    ],
   ]),
 
   ...define("formal/release-lifecycle.ts", "test/release.test.ts", [
@@ -304,6 +320,16 @@ export const MUTATIONS = [
     [
       "drift ignores workers_dev disabled in workers-dev mode",
       'if (fleet.mode === "workers-dev" && liveState.workersDevEnabled === false) {',
+      "if (false) {",
+    ],
+    [
+      "drift ignores pending migration barrier",
+      "if (liveState.migrationBarrierPending === true) {",
+      "if (false) {",
+    ],
+    [
+      "drift ignores failed release smoke check",
+      "if (liveState.receiptSmokePassed === false) {",
       "if (false) {",
     ],
     ["drift ignores preview_urls enabled", "if (liveState.previewUrlsEnabled === true) {", "if (false) {"],

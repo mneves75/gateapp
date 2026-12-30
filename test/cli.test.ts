@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -55,7 +55,74 @@ describe("new scaffolding & hub build", () => {
     const wranglerA = JSON.parse(a.read("wrangler.jsonc"));
     expect(wranglerA.preview_urls).toBe(false);
     expect(wranglerA.assets.run_worker_first).toBe(true);
+    expect(wranglerA.vars.SERVICE_TOKEN_COMMON_NAMES).toBe("");
+    const pkgA = JSON.parse(a.read("package.json"));
+    const pkgB = JSON.parse(b.read("package.json"));
+    expect(pkgA.dependencies["@gateapp/gate"]).toBe("workspace:*");
+    expect(pkgB.dependencies["@gateapp/gate"]).toBe("workspace:*");
+    expect(pkgA.dependencies["@gateapp/gate"]).not.toBe("^0.1.0");
+    expect(pkgB.dependencies["@gateapp/gate"]).not.toBe("^0.1.0");
     expect(b.read("src/index.ts")).toContain("Hono");
+    expect(b.read("src/index.ts")).toContain("verifyServiceTokenIdentity");
+    expect(b.read("src/index.ts")).toContain('app.get("/healthz"');
+    expect(() =>
+      scaffoldApp({
+        kind: "gated-static",
+        id: "docs-app",
+        name: "Docs",
+        hostname: "docs.acme.example.com",
+        outDir: a.result.outDir,
+      }),
+    ).toThrow(/Refusing to overwrite/);
+  });
+
+  it("refuses to overwrite any planned scaffold file without creating partial output", () => {
+    const workerDir = tempDir();
+    writeFileSync(join(workerDir, "package.json"), '{"keep":"worker"}\n', "utf8");
+    expect(() =>
+      scaffoldApp({
+        kind: "worker",
+        id: "api-app",
+        name: "API",
+        hostname: "api.acme.example.com",
+        outDir: workerDir,
+      }),
+    ).toThrow(/Refusing to overwrite/);
+    expect(readFileSync(join(workerDir, "package.json"), "utf8")).toBe('{"keep":"worker"}\n');
+    expect(existsSync(join(workerDir, "src"))).toBe(false);
+    expect(existsSync(join(workerDir, "wrangler.jsonc"))).toBe(false);
+
+    const staticPkgDir = tempDir();
+    writeFileSync(join(staticPkgDir, "package.json"), '{"keep":"static"}\n', "utf8");
+    expect(() =>
+      scaffoldApp({
+        kind: "gated-static",
+        id: "docs-app",
+        name: "Docs",
+        hostname: "docs.acme.example.com",
+        outDir: staticPkgDir,
+      }),
+    ).toThrow(/Refusing to overwrite/);
+    expect(readFileSync(join(staticPkgDir, "package.json"), "utf8")).toBe('{"keep":"static"}\n');
+    expect(existsSync(join(staticPkgDir, "src"))).toBe(false);
+    expect(existsSync(join(staticPkgDir, "public"))).toBe(false);
+
+    const staticHtmlDir = tempDir();
+    mkdirSync(join(staticHtmlDir, "public"), { recursive: true });
+    writeFileSync(join(staticHtmlDir, "public", "index.html"), "<h1>keep</h1>\n", "utf8");
+    expect(() =>
+      scaffoldApp({
+        kind: "gated-static",
+        id: "docs-app",
+        name: "Docs",
+        hostname: "docs.acme.example.com",
+        outDir: staticHtmlDir,
+      }),
+    ).toThrow(/Refusing to overwrite/);
+    expect(readFileSync(join(staticHtmlDir, "public", "index.html"), "utf8")).toBe("<h1>keep</h1>\n");
+    expect(existsSync(join(staticHtmlDir, "src"))).toBe(false);
+    expect(existsSync(join(staticHtmlDir, "package.json"))).toBe(false);
+    expect(existsSync(join(staticHtmlDir, "wrangler.jsonc"))).toBe(false);
   });
 
   it("keeps the allowlist only in the Wrangler vars the gate reads", () => {
@@ -81,7 +148,12 @@ describe("new scaffolding & hub build", () => {
       kind: "external-link",
       hostname: "vendor.example.org",
     });
-    const res = buildHub(fleet, { outDir: tmp, lang: "pt-BR" });
+    const res = buildHub(fleet, {
+      outDir: tmp,
+      lang: "pt-BR",
+      hostname: "hub.acme.example.com",
+      accessAud: "custom-hub-aud",
+    });
     expect(res.csp).toBe(HUB_CSP);
     const enHtml = readFileSync(join(tmp, "public", "en.html"), "utf8");
     const ptHtml = readFileSync(join(tmp, "public", "pt-br.html"), "utf8");
@@ -92,5 +164,19 @@ describe("new scaffolding & hub build", () => {
     const wrangler = JSON.parse(readFileSync(join(tmp, "wrangler.jsonc"), "utf8"));
     expect(wrangler.assets.run_worker_first).toBe(true);
     expect(wrangler.preview_urls).toBe(false);
+    expect(wrangler.routes).toEqual([{ pattern: "hub.acme.example.com", custom_domain: true }]);
+    expect(wrangler.vars.ACCESS_AUD).toBe("custom-hub-aud");
+    const hubPkg = JSON.parse(readFileSync(join(tmp, "package.json"), "utf8"));
+    expect(hubPkg.dependencies["@gateapp/gate"]).toBe("workspace:*");
+    expect(hubPkg.dependencies["@gateapp/gate"]).not.toBe("^0.1.0");
+    writeFileSync(join(tmp, "package.json"), '{"keep":"hub"}\n', "utf8");
+
+    const rebuilt = buildHub(fleet, { outDir: tmp, lang: "en-US", accessAud: "should-not-overwrite" });
+    expect(rebuilt.files.some((f) => f.endsWith("wrangler.jsonc"))).toBe(false);
+    expect(rebuilt.files.some((f) => f.endsWith("package.json"))).toBe(false);
+    expect(readFileSync(join(tmp, "package.json"), "utf8")).toBe('{"keep":"hub"}\n');
+    expect(JSON.parse(readFileSync(join(tmp, "wrangler.jsonc"), "utf8")).vars.ACCESS_AUD).toBe(
+      "custom-hub-aud",
+    );
   });
 });

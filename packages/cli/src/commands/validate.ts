@@ -1,8 +1,9 @@
 import { CliError, EXIT_CODES } from "../exit-codes.js";
 import { loadManifestFile } from "../manifest.js";
-import { formatOutput, type ParsedArgs } from "../output.js";
+import { assertKnownFlags, formatOutput, type ParsedArgs } from "../output.js";
 
 export function runValidate(args: ParsedArgs): { exitCode: number; stdout: string } {
+  assertKnownFlags(args, []);
   const manifestPath = args.positionals[0];
   if (!manifestPath) {
     throw new CliError("missing_manifest", "Usage: gateapp validate <manifest>", EXIT_CODES.BAD_ARGS);

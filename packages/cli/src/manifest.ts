@@ -9,13 +9,15 @@ const HOSTNAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const RESERVED_NAMESPACES = new Set([1001, 1002]);
 
-export const ServiceTokenPolicySchema = z.object({
-  id: z.string().min(1),
-  name: z.string().min(1),
-  commonNames: z.array(z.string().min(1)).min(1),
-  /** Exact Cloudflare service token IDs the live non_identity policy may include. */
-  tokenIds: z.array(z.string().trim().min(1)).min(1),
-});
+export const ServiceTokenPolicySchema = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    commonNames: z.array(z.string().min(1)).min(1),
+    /** Exact Cloudflare service token IDs the live non_identity policy may include. */
+    tokenIds: z.array(z.string().trim().min(1)).min(1),
+  })
+  .strict();
 
 export const AppKindSchema = z.enum([
   "worker",
@@ -25,39 +27,43 @@ export const AppKindSchema = z.enum([
   "external-link",
 ]);
 
-export const AppSpecSchema = z.object({
-  id: z.string().regex(APP_ID, "app id must be lowercase alphanumeric/hyphen"),
-  name: z.string().min(1).max(120),
-  description: z.string().min(1).max(400),
-  kind: AppKindSchema,
-  hostname: z.string().regex(HOSTNAME, "invalid hostname"),
-  workerName: z.string().regex(APP_ID).optional(),
-  dir: z.string().min(1).optional(),
-  accessAppId: z.string().trim().min(1).optional(),
-  accessAud: z.string().trim().min(1).optional(),
-  rateLimitNamespaceId: z.number().int().min(1).max(999_999_999).optional(),
-  publicReason: z.string().min(1).optional(),
-  hasD1: z.boolean().optional(),
-  d1DatabaseName: z.string().min(1).optional(),
-  hasDurableObjects: z.boolean().optional(),
-  healthPath: z.string().startsWith("/").optional(),
-  kitVersion: z.string().min(1).optional(),
-  allowedIdps: z.array(z.string().min(1)).optional(),
-  serviceTokenPolicies: z.array(ServiceTokenPolicySchema).optional(),
-});
+export const AppSpecSchema = z
+  .object({
+    id: z.string().regex(APP_ID, "app id must be lowercase alphanumeric/hyphen"),
+    name: z.string().min(1).max(120),
+    description: z.string().min(1).max(400),
+    kind: AppKindSchema,
+    hostname: z.string().regex(HOSTNAME, "invalid hostname"),
+    workerName: z.string().regex(APP_ID).optional(),
+    dir: z.string().min(1).optional(),
+    accessAppId: z.string().trim().min(1).optional(),
+    accessAud: z.string().trim().min(1).optional(),
+    rateLimitNamespaceId: z.number().int().min(1).max(999_999_999).optional(),
+    publicReason: z.string().min(1).optional(),
+    hasD1: z.boolean().optional(),
+    d1DatabaseName: z.string().min(1).optional(),
+    hasDurableObjects: z.boolean().optional(),
+    healthPath: z.string().startsWith("/").optional(),
+    kitVersion: z.string().min(1).optional(),
+    allowedIdps: z.array(z.string().min(1)).optional(),
+    serviceTokenPolicies: z.array(ServiceTokenPolicySchema).optional(),
+  })
+  .strict();
 
-export const FleetManifestSchema = z.object({
-  schemaVersion: z.literal(1),
-  client: z.string().min(1).max(120),
-  accountId: z.string().regex(HEX_32, "accountId must be 32 lowercase hex characters"),
-  mode: z.enum(["custom-domain", "workers-dev"]),
-  accessTeamUrl: z.string().regex(TEAM_URL, "accessTeamUrl must be https://<team>.cloudflareaccess.com"),
-  admins: z.array(z.string().regex(EMAIL, "invalid admin email")).min(1),
-  allowlistDomains: z.array(z.string().min(1).max(253)),
-  allowlistEmails: z.array(z.string().regex(EMAIL, "invalid allowlist email")),
-  minGateVersion: z.string().min(1).optional(),
-  apps: z.array(AppSpecSchema).min(1),
-});
+export const FleetManifestSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    client: z.string().min(1).max(120),
+    accountId: z.string().regex(HEX_32, "accountId must be 32 lowercase hex characters"),
+    mode: z.enum(["custom-domain", "workers-dev"]),
+    accessTeamUrl: z.string().regex(TEAM_URL, "accessTeamUrl must be https://<team>.cloudflareaccess.com"),
+    admins: z.array(z.string().regex(EMAIL, "invalid admin email")).min(1),
+    allowlistDomains: z.array(z.string().min(1).max(253)),
+    allowlistEmails: z.array(z.string().regex(EMAIL, "invalid allowlist email")),
+    minGateVersion: z.string().min(1).optional(),
+    apps: z.array(AppSpecSchema).min(1),
+  })
+  .strict();
 
 export type AppKind = z.infer<typeof AppKindSchema>;
 export type AppSpec = z.infer<typeof AppSpecSchema>;

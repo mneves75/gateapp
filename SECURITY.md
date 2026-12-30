@@ -12,7 +12,7 @@
 
 ## Reporting a Vulnerability
 
-Please report vulnerabilities privately using GitHub Security Advisories for this repository rather than opening a public issue. Include:
+Please report vulnerabilities privately using GitHub Security Advisories for [github.com/mneves75/gateapp](https://github.com/mneves75/gateapp/security/advisories) rather than opening a public issue. Include:
 
 1. Affected package and version (`@gateapp/gate` or `gateapp`).
 2. Minimal reproduction steps or failing test case.

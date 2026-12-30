@@ -21,6 +21,7 @@ export const ApplyReceiptSchema = z.object({
   previousVersion: z.string().min(1).nullable(),
   migrationRisk: z.enum(["none", "additive", "one-way-do", "one-way-sql", "one-way-unknown"]),
   d1DatabaseName: z.string().min(1).nullable(),
+  d1DatabaseId: z.string().min(1).nullable().optional(),
   /** Every migration file present when this release applied, with its content hash. */
   migrations: z.array(z.object({ name: z.string().min(1), sha256: Sha256 })),
   /** Durable Object part of the deployed Wrangler config; the baseline for the next plan. */
@@ -43,6 +44,7 @@ export const MigrationBarrierSchema = z.object({
   workerName: z.string().min(1),
   accountId: z.string().min(1),
   d1DatabaseName: z.string().min(1).nullable(),
+  d1DatabaseId: z.string().min(1).nullable().optional(),
   planDigest: Sha256,
   migrationRisk: z.enum(["none", "additive", "one-way-do", "one-way-sql", "one-way-unknown"]),
   d1Bookmark: z.string().min(1).nullable(),

@@ -67,7 +67,7 @@ function runEverystate(tlaPath: string, cfgPath: string): EverystateResult {
       cwd: ROOT,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: 30_000,
+      timeout: 120_000,
     });
   } catch (err: unknown) {
     exitOk = false;
@@ -113,7 +113,7 @@ function runTlaTs(full: string): { ok: boolean; summary: string; raw: string } {
       cwd: ROOT,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: 30_000,
+      timeout: 120_000,
     });
     const ok = stdout.includes("Model checking completed. No error has been found.");
     const stats = /(\d+)\s+states generated,\s+(\d+)\s+distinct states found/.exec(stdout);
