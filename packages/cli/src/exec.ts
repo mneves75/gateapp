@@ -72,7 +72,7 @@ export function toolPath(appDir: string, fleetRoot: string): string {
 
 export function readInstalledGateVersion(appDir: string, fleetRoot: string): string | null {
   for (const dir of appAncestors(appDir, fleetRoot)) {
-    const path = join(dir, "node_modules", "@appsgate", "gate", "package.json");
+    const path = join(dir, "node_modules", "@gateapp", "gate", "package.json");
     if (!existsSync(path)) continue;
     const { version } = JSON.parse(readFileSync(path, "utf8")) as { version?: unknown };
     return typeof version === "string" ? version : null;
@@ -149,7 +149,7 @@ export async function buildApp(target: WranglerTarget, env: CommandEnv): Promise
       if (!built.ok) return built;
     }
   }
-  return withTempDir("appsgate-bundle-", (outDir) =>
+  return withTempDir("gateapp-bundle-", (outDir) =>
     runWrangler(target, ["deploy", "--dry-run", "--outdir", outDir], env),
   );
 }
@@ -204,7 +204,7 @@ export async function rollbackWorker(
 ): Promise<RollbackRunResult> {
   const run = await runWrangler(
     target,
-    ["rollback", version, "--name", target.workerName, "--message", "appsgate rollback", "--yes"],
+    ["rollback", version, "--name", target.workerName, "--message", "gateapp rollback", "--yes"],
     env,
   );
   if (!run.ok) {

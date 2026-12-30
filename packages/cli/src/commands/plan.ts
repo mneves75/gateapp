@@ -225,7 +225,7 @@ export function runPlan(args: ParsedArgs): { exitCode: number; stdout: string } 
   if (!manifestPath || !appId) {
     throw new CliError(
       "missing_args",
-      "Usage: appsgate plan <manifest> --app <appId> [--output text|json]",
+      "Usage: gateapp plan <manifest> --app <appId> [--output text|json]",
       EXIT_CODES.BAD_ARGS,
     );
   }

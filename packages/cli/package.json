@@ -1,11 +1,11 @@
 {
-  "name": "appsgate",
+  "name": "gateapp",
   "version": "0.1.0",
   "license": "MIT",
   "description": "Fleet manifest validator, drift detector, guarded deployer, scaffolder, and static Hub generator for Cloudflare Access app fleets.",
   "type": "module",
   "bin": {
-    "appsgate": "./dist/packages/cli/src/bin.js"
+    "gateapp": "./dist/packages/cli/src/bin.js"
   },
   "exports": {
     ".": {
@@ -23,7 +23,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@appsgate/gate": "workspace:*",
+    "@gateapp/gate": "workspace:*",
     "jsonc-parser": "3.3.1",
     "smol-toml": "1.9.1",
     "zod": "4.6.7"

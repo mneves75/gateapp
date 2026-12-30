@@ -43,9 +43,9 @@ function planContext(overrides: Partial<PlanContext> = {}): PlanContext {
 }
 
 function setup(context: PlanContext = planContext()) {
-  const dir = mkdtempSync(join(tmpdir(), "appsgate-release-"));
+  const dir = mkdtempSync(join(tmpdir(), "gateapp-release-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  const manifestPath = join(dir, "appsgate.fleet.json");
+  const manifestPath = join(dir, "gateapp.fleet.json");
   writeFileSync(manifestPath, JSON.stringify(fleet), "utf8");
   const receiptDir = join(dir, "receipts");
   const log: string[] = [];

@@ -283,7 +283,7 @@ export function findDeployableApp(manifest: FleetManifest, appId: string): AppSp
   if (!isHostedApp(app.kind)) {
     throw new CliError(
       "not_deployable",
-      `App "${appId}" has kind "${app.kind}", which appsgate does not deploy`,
+      `App "${appId}" has kind "${app.kind}", which gateapp does not deploy`,
       EXIT_CODES.BAD_ARGS,
     );
   }

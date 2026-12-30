@@ -53,7 +53,7 @@ export async function createLocalAccessIssuer(
   options: { defaultAud?: string; kid?: string } = {},
 ): Promise<LocalAccessIssuer> {
   const defaultAud = options.defaultAud ?? "0000000000000000000000000000000000000000000000000000000000000001";
-  const kid = options.kid ?? "appsgate-local-test-key-1";
+  const kid = options.kid ?? "gateapp-local-test-key-1";
 
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const foreignKeyPair = generateKeyPairSync("rsa", { modulusLength: 2048 });

@@ -215,7 +215,7 @@ importers:
 
   packages/cli:
     dependencies:
-      '@appsgate/gate':
+      '@gateapp/gate':
         specifier: workspace:*
         version: link:../gate
       jsonc-parser:

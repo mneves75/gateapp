@@ -32,7 +32,7 @@ export async function runDoctor(args: ParsedArgs): Promise<{ exitCode: number; s
   if (!manifestPath) {
     throw new CliError(
       "missing_manifest",
-      "Usage: appsgate doctor <manifest> [--app <appId>] [--live] [--output text|json]",
+      "Usage: gateapp doctor <manifest> [--app <appId>] [--live] [--output text|json]",
       EXIT_CODES.BAD_ARGS,
     );
   }

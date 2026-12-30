@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { deriveRateLimitNamespaceId } from "@appsgate/gate";
+import { deriveRateLimitNamespaceId } from "@gateapp/gate";
 import { CliError, EXIT_CODES } from "../exit-codes.js";
 import { escapeHtml } from "../hub.js";
 import { formatOutput, getStringFlag, type ParsedArgs } from "../output.js";
@@ -47,7 +47,7 @@ export function scaffoldApp(options: ScaffoldOptions): ScaffoldResult {
       dev: "wrangler dev",
     },
     dependencies: {
-      "@appsgate/gate": "^0.1.0",
+      "@gateapp/gate": "^0.1.0",
       ...(options.kind === "worker" ? { hono: "^4.13.0" } : {}),
     },
     devDependencies: {
@@ -86,7 +86,7 @@ export function scaffoldApp(options: ScaffoldOptions): ScaffoldResult {
     };
     writes.push([
       join(options.outDir, "src", "index.ts"),
-      `import { createStaticGateHandler } from "@appsgate/gate";
+      `import { createStaticGateHandler } from "@gateapp/gate";
 
 // The allowlist comes from the ALLOWLIST_DOMAINS, ALLOWLIST_EMAILS, and ADMINS vars in wrangler.jsonc.
 export default createStaticGateHandler();
@@ -102,7 +102,7 @@ export default createStaticGateHandler();
 </head>
 <body>
   <h1>${escapeHtml(options.name)}</h1>
-  <p>Protected static application scaffolded with appsgate.</p>
+  <p>Protected static application scaffolded with gateapp.</p>
 </body>
 </html>
 `,
@@ -116,7 +116,7 @@ import {
   isAllowedEmail,
   parseAccessConfig,
   verifyAccessIdentity,
-} from "@appsgate/gate";
+} from "@gateapp/gate";
 
 type Env = {
   ACCESS_TEAM_URL?: string;
@@ -178,7 +178,7 @@ export function runNew(args: ParsedArgs): { exitCode: number; stdout: string } {
   if ((kind !== "gated-static" && kind !== "worker") || !id || !name || !hostname || !outDir) {
     throw new CliError(
       "missing_args",
-      "Usage: appsgate new --kind gated-static|worker --id <id> --name <name> --hostname <host> --out <dir>",
+      "Usage: gateapp new --kind gated-static|worker --id <id> --name <name> --hostname <host> --out <dir>",
       EXIT_CODES.BAD_ARGS,
     );
   }

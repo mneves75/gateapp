@@ -62,7 +62,7 @@ async function computeAuthorKey(teamUrl: string, sub: string): Promise<string> {
 function logUnexpectedJwtError(err: unknown): void {
   const code = String((err as { code?: unknown } | null)?.code ?? "");
   if (!CALLER_CAUSED.test(code)) {
-    console.error("appsgate:access", code || (err instanceof Error ? err.name : "error"));
+    console.error("gateapp:access", code || (err instanceof Error ? err.name : "error"));
   }
 }
 

@@ -165,7 +165,7 @@ export async function executeRollback(
 
   let result: RollbackRunResult;
   try {
-    result = await withTempDir("appsgate-wrangler-", (home) =>
+    result = await withTempDir("gateapp-wrangler-", (home) =>
       deps.runRollback(targetVersion, wranglerEnv(home, deps.apiToken, manifest.accountId)),
     );
   } catch (err) {
@@ -208,7 +208,7 @@ export async function runRollback(args: ParsedArgs): Promise<{ exitCode: number;
   if (!manifestPath || !appId) {
     throw new CliError(
       "missing_args",
-      "Usage: appsgate rollback <manifest> --app <appId> [--dry-run]",
+      "Usage: gateapp rollback <manifest> --app <appId> [--dry-run]",
       EXIT_CODES.BAD_ARGS,
     );
   }

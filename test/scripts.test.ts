@@ -15,12 +15,12 @@ import { describe, expect, it, onTestFinished } from "vitest";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const LEAK_CHECK = join(ROOT, "scripts", "leak-check.mjs");
-const HEX32 = "4f3c2a1b9d8e7f605142332415069788"; // appsgate-fixture-ok
+const HEX32 = "4f3c2a1b9d8e7f605142332415069788"; // gateapp-fixture-ok
 const HEX64 = `${HEX32}${HEX32}`;
 const EMAIL = ["ops", "not-example.net"].join("@");
 
 function tempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "appsgate-scripts-"));
+  const dir = mkdtempSync(join(tmpdir(), "gateapp-scripts-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -72,14 +72,14 @@ describe("leak-check", () => {
         "client=acme email=ops@acme.example.com id=00000000000000000000000000000000",
         "1234+user@users.noreply.github.com",
         `aud=${"0".repeat(63)}1 sha=${"ab12".repeat(10)}`,
-        `synthetic=${HEX32} appsgate-fixture-ok`,
+        `synthetic=${HEX32} gateapp-fixture-ok`,
       ].join("\n"),
     ]);
     expect(ok.stderr).toBe("");
     expect(ok.status).toBe(0);
     expect(ok.stdout).toContain("CLEAN");
 
-    const unmarked = leakCheck(["--check-text", `appsgate-fixture-ok\n${HEX32}`]);
+    const unmarked = leakCheck(["--check-text", `gateapp-fixture-ok\n${HEX32}`]);
     expect(unmarked.stderr).toContain("--check-text:2");
   });
 
@@ -112,10 +112,10 @@ describe("leak-check", () => {
   });
 
   it("applies an external denylist without echoing its terms, and fails closed when it is unusable", () => {
-    const repo = repoWith({ "a.txt": "Built for ZEBRACORP appsgate-fixture-ok", "ok.txt": "fine" });
+    const repo = repoWith({ "a.txt": "Built for ZEBRACORP gateapp-fixture-ok", "ok.txt": "fine" });
     const list = join(tempDir(), "denylist.txt");
     writeFileSync(list, "# clients\nZebraCorp\n");
-    const denied = leakCheck(["--root", repo], { APPSGATE_DENYLIST_FILE: list });
+    const denied = leakCheck(["--root", repo], { GATEAPP_DENYLIST_FILE: list });
     expect(denied.status).toBe(1);
     expect(denied.stderr).toContain("[denylisted_term] a.txt:1");
     expect(denied.stderr.toLowerCase()).not.toContain("zebracorp");
@@ -125,7 +125,7 @@ describe("leak-check", () => {
     const empty = join(tempDir(), "empty.txt");
     writeFileSync(empty, "# nothing\n");
     for (const path of [`${list}.missing`, join(repo, "inside.txt"), empty]) {
-      const res = leakCheck(["--root", repo], { APPSGATE_DENYLIST_FILE: path });
+      const res = leakCheck(["--root", repo], { GATEAPP_DENYLIST_FILE: path });
       expect(res.status, path).toBe(1);
       expect(res.stderr).toContain("could not complete");
     }
@@ -189,6 +189,6 @@ describe("mutation runner classification", async () => {
     child.kill("SIGTERM");
     expect(await exit).toBe(143);
     expect(read()).toEqual(before);
-    expect(readdirSync(tempRoot).filter((name) => name.startsWith("appsgate-mutant-"))).toEqual([]);
+    expect(readdirSync(tempRoot).filter((name) => name.startsWith("gateapp-mutant-"))).toEqual([]);
   });
 });

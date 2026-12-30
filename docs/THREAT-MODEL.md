@@ -14,9 +14,9 @@
 
 ## Residual Failures & Accepted Risks
 
-1. **Compromised Cloudflare account owner credentials:** `appsgate` cannot defend against an attacker with full Cloudflare dashboard super-admin access. Mitigate with hardware MFA and short-lived single-account deploy tokens.
+1. **Compromised Cloudflare account owner credentials:** `gateapp` cannot defend against an attacker with full Cloudflare dashboard super-admin access. Mitigate with hardware MFA and short-lived single-account deploy tokens.
 2. **Stale allowlist revocation latency:** Cloudflare Access JWTs remain valid until `exp`. Keep Access session durations appropriate to risk tolerance.
-3. **One-way schema migrations:** `appsgate` blocks accidental execution without `--allow-one-way` and never auto-restores D1, but an operator who explicitly passes `--allow-one-way` owns the forward-recovery plan.
+3. **One-way schema migrations:** `gateapp` blocks accidental execution without `--allow-one-way` and never auto-restores D1, but an operator who explicitly passes `--allow-one-way` owns the forward-recovery plan.
 4. **External links & companion apps:** `external-link` entries and `companion` apps are listed in the Hub for discoverability; their runtime authentication is verified outside this repo.
 5. **External behavior is assumed, not proven:** The formal models cover state-machine transitions and invariants only. Cloudflare API responses are exercised through a local stub and Wrangler through a shim, so an upstream change can break a check. An unexpected API response stops `apply` and `rollback`, and `doctor --live` reports it as `unknown`.
 6. **Local receipts are trusted input:** Receipts are schema-checked and must match the manifest and the live version, but they are not signed. Anyone who can write to `.instance/receipts/` can influence ownership and rollback decisions.

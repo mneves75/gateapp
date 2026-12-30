@@ -286,7 +286,7 @@ export async function executeApply(options: ApplyOptions, deps: ApplyDependencie
       ? existingBarrier.migrationRisk
       : plan.migrationRisk;
 
-  return await withTempDir("appsgate-wrangler-", async (wranglerHome) => {
+  return await withTempDir("gateapp-wrangler-", async (wranglerHome) => {
     const env = wranglerEnv(wranglerHome, deps.apiToken, manifest.accountId);
 
     let d1Bookmark: string | null = null;
@@ -298,7 +298,7 @@ export async function executeApply(options: ApplyOptions, deps: ApplyDependencie
       });
     }
 
-    const build = await withTempDir("appsgate-build-home-", (home) => deps.runBuild(appDir, buildEnv(home)));
+    const build = await withTempDir("gateapp-build-home-", (home) => deps.runBuild(appDir, buildEnv(home)));
     if (!build.ok) {
       throw new CliError("build_failed", `Build failed: ${build.stderr || build.stdout}`, EXIT_CODES.DRIFT);
     }
@@ -351,7 +351,7 @@ export async function executeApply(options: ApplyOptions, deps: ApplyDependencie
     if (!deployed.ok) {
       throw new CliError(
         "deploy_failed",
-        `Deploy failed: ${deployed.error ?? "wrangler deploy failed"}. No receipt was written; run "appsgate doctor --live" to see what is live.`,
+        `Deploy failed: ${deployed.error ?? "wrangler deploy failed"}. No receipt was written; run "gateapp doctor --live" to see what is live.`,
         EXIT_CODES.NETWORK,
       );
     }
@@ -592,7 +592,7 @@ export async function runApply(args: ParsedArgs): Promise<{ exitCode: number; st
   if (!manifestPath || !appId || !expectedPlanDigest || !accountId) {
     throw new CliError(
       "missing_args",
-      "Usage: appsgate apply <manifest> --app <appId> --digest <sha256> --account <accountId> [--allow-one-way] [--dry-run]",
+      "Usage: gateapp apply <manifest> --app <appId> --digest <sha256> --account <accountId> [--allow-one-way] [--dry-run]",
       EXIT_CODES.BAD_ARGS,
     );
   }

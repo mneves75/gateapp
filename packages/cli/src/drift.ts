@@ -154,11 +154,11 @@ export function evaluateAppDrift(
   const requiredGate = manifestApp.kitVersion ?? fleet.minGateVersion;
   if (isGated && requiredGate) {
     if (!liveState.gateVersion) {
-      unknown("gate_version_uncollected", "The live @appsgate/gate version was not determined");
+      unknown("gate_version_uncollected", "The live @gateapp/gate version was not determined");
     } else if (compareSemver(liveState.gateVersion, requiredGate) < 0) {
       error(
         "stale_gate_version",
-        `@appsgate/gate ${liveState.gateVersion} is older than required ${requiredGate}`,
+        `@gateapp/gate ${liveState.gateVersion} is older than required ${requiredGate}`,
       );
     }
   }

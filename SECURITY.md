@@ -2,7 +2,7 @@
 
 ## Scope
 
-`appsgate` is a fail-closed Cloudflare Access verification kit and fleet deployment CLI. Security issues affecting JWT verification, audience/issuer pinning, service-token isolation, ASCII email folding, single-account token guards, policy verification, migration classification, or release/rollback safety are treated as high priority.
+`gateapp` is a fail-closed Cloudflare Access verification kit and fleet deployment CLI. Security issues affecting JWT verification, audience/issuer pinning, service-token isolation, ASCII email folding, single-account token guards, policy verification, migration classification, or release/rollback safety are treated as high priority.
 
 ## Supported Versions
 
@@ -14,7 +14,7 @@
 
 Please report vulnerabilities privately using GitHub Security Advisories for this repository rather than opening a public issue. Include:
 
-1. Affected package and version (`@appsgate/gate` or `appsgate`).
+1. Affected package and version (`@gateapp/gate` or `gateapp`).
 2. Minimal reproduction steps or failing test case.
 3. Expected fail-closed behavior vs. observed behavior.
 

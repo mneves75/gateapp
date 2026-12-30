@@ -3,16 +3,16 @@
  * Scans every tracked (and untracked, non-ignored) file and file name for identifying data.
  *
  * The detectors are structural, so this repository never has to name what it protects. Real names
- * belong in a denylist file outside the repository, passed with APPSGATE_DENYLIST_FILE (one term per
+ * belong in a denylist file outside the repository, passed with GATEAPP_DENYLIST_FILE (one term per
  * line, "#" for comments). A single line may opt out of the email and hex detectors with the marker
- * "appsgate-fixture-ok"; private keys, denylisted terms, and file names have no opt-out.
+ * "gateapp-fixture-ok"; private keys, denylisted terms, and file names have no opt-out.
  */
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const FIXTURE_MARKER = "appsgate-fixture-ok";
+const FIXTURE_MARKER = "gateapp-fixture-ok";
 const EMAIL_PATTERN = /[a-zA-Z0-9._%+-]+@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g;
 const ALLOWED_EMAIL_DOMAINS = ["example.com", "example.test", "example.org"];
 const ALLOWED_EXACT_EMAIL_DOMAINS = ["users.noreply.github.com"];
@@ -88,17 +88,17 @@ export function scanFileName(file, denylist = []) {
 }
 
 function loadDenylist(root) {
-  const path = process.env.APPSGATE_DENYLIST_FILE;
+  const path = process.env.GATEAPP_DENYLIST_FILE;
   if (!path) return [];
   const real = realpathSync(path);
   if (!relative(realpathSync(root), real).startsWith("..")) {
-    throw new Error("APPSGATE_DENYLIST_FILE must be stored outside the repository");
+    throw new Error("GATEAPP_DENYLIST_FILE must be stored outside the repository");
   }
   const terms = readFileSync(real, "utf8")
     .split(/\r?\n/)
     .map((line) => line.trim().toLowerCase())
     .filter((line) => line && !line.startsWith("#"));
-  if (terms.length === 0) throw new Error("APPSGATE_DENYLIST_FILE contains no terms");
+  if (terms.length === 0) throw new Error("GATEAPP_DENYLIST_FILE contains no terms");
   return terms;
 }
 

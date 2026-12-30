@@ -12,7 +12,7 @@ export function runHub(args: ParsedArgs): { exitCode: number; stdout: string } {
   if (subcommand !== "build" || !manifestPath || !outDir) {
     throw new CliError(
       "missing_args",
-      "Usage: appsgate hub build <manifest> --out <dir> [--lang en-US|pt-BR]",
+      "Usage: gateapp hub build <manifest> --out <dir> [--lang en-US|pt-BR]",
       EXIT_CODES.BAD_ARGS,
     );
   }

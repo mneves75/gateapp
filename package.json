@@ -1,22 +1,23 @@
 {
-  "name": "appsgate-workspace",
+  "name": "gateapp-workspace",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "license": "MIT",
   "description": "Fail-closed Cloudflare Access gate kit, fleet CLI, and formal verification suite for multi-app Cloudflare accounts.",
+  "homepage": "https://gateapp.site",
   "packageManager": "pnpm@12.31.0",
   "engines": {
     "node": ">=26.0.0 <27.0.0"
   },
   "scripts": {
-    "build": "pnpm --filter @appsgate/gate build && pnpm --filter appsgate build",
+    "build": "pnpm --filter @gateapp/gate build && pnpm --filter gateapp build",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "typecheck": "tsc --noEmit && tsc -p packages/gate/tsconfig.json --noEmit && tsc -p packages/cli/tsconfig.json --noEmit",
     "verify:formal": "node formal/verify.ts",
     "test": "vitest run",
-    "validate:example": "node packages/cli/dist/packages/cli/src/bin.js validate examples/acme-client/appsgate.fleet.json",
+    "validate:example": "node packages/cli/dist/packages/cli/src/bin.js validate examples/acme-client/gateapp.fleet.json",
     "leak-check": "node scripts/leak-check.mjs",
     "mutate": "node scripts/mutate.mjs",
     "check": "pnpm run build && pnpm run lint && pnpm run typecheck && pnpm run verify:formal && pnpm run test && pnpm run validate:example && pnpm run leak-check && pnpm run mutate"

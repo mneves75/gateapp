@@ -5,7 +5,7 @@ import { formatOutput, type ParsedArgs } from "../output.js";
 export function runValidate(args: ParsedArgs): { exitCode: number; stdout: string } {
   const manifestPath = args.positionals[0];
   if (!manifestPath) {
-    throw new CliError("missing_manifest", "Usage: appsgate validate <manifest>", EXIT_CODES.BAD_ARGS);
+    throw new CliError("missing_manifest", "Usage: gateapp validate <manifest>", EXIT_CODES.BAD_ARGS);
   }
 
   const manifest = loadManifestFile(manifestPath);

@@ -20,7 +20,7 @@ import { MUTATIONS } from "./mutations.mjs";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const VITEST = join(ROOT, "node_modules", "vitest", "vitest.mjs");
 const CONFIG = join(ROOT, "scripts", "vitest.mutant.config.mjs");
-const CONCURRENCY = Number(process.env.APPSGATE_MUTATE_CONCURRENCY ?? 6);
+const CONCURRENCY = Number(process.env.GATEAPP_MUTATE_CONCURRENCY ?? 6);
 const TIMEOUT_MS = 90_000;
 /** Failures that show the mutant broke the program instead of a test noticing wrong behavior. */
 const NOT_A_KILL = /SyntaxError|ReferenceError|Transform failed|Failed to load|Cannot find module|timed out/i;
@@ -58,13 +58,13 @@ export function classifyRun(run, baselineTotal) {
 const children = new Map();
 
 function runVitest(testFile, mutant) {
-  const dir = mkdtempSync(join(tmpdir(), "appsgate-mutant-"));
+  const dir = mkdtempSync(join(tmpdir(), "gateapp-mutant-"));
   const reportPath = join(dir, "report.json");
   const args = [VITEST, "run", testFile, "--config", CONFIG, "--reporter=json", `--outputFile=${reportPath}`];
   return new Promise((done) => {
     const child = spawn(process.execPath, args, {
       cwd: ROOT,
-      env: { ...process.env, APPSGATE_MUTANT: JSON.stringify(mutant) },
+      env: { ...process.env, GATEAPP_MUTANT: JSON.stringify(mutant) },
       stdio: "ignore",
     });
     children.set(child, dir);

@@ -28,7 +28,7 @@ async function startWranglerFixture(options: {
   aud: string;
   port: number;
 }): Promise<{ proc: ChildProcess; dir: string; baseUrl: string }> {
-  const dir = mkdtempSync(join(tmpdir(), "appsgate-workerd-"));
+  const dir = mkdtempSync(join(tmpdir(), "gateapp-workerd-"));
   mkdirSync(join(dir, "public"), { recursive: true });
   writeFileSync(join(dir, "public", "index.html"), "<!doctype html><h1>Secret App</h1>\n", "utf8");
   writeFileSync(join(dir, "public", "app.js"), "console.log('protected-asset');\n", "utf8");
@@ -48,7 +48,7 @@ export default createStaticGateHandler({
     join(dir, "wrangler.jsonc"),
     JSON.stringify(
       {
-        name: "appsgate-workerd-test",
+        name: "gateapp-workerd-test",
         main: "worker.ts",
         compatibility_date: "2026-12-01",
         preview_urls: false,

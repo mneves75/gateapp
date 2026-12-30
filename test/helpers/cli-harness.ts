@@ -10,10 +10,10 @@ import { ACCESS_AUD, ACCOUNT_ID, makeFleet, makeLiveAccessApp } from "./fleet.js
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
 const CLI_PACKAGE = JSON.parse(readFileSync(join(ROOT, "packages/cli/package.json"), "utf8")) as {
-  bin: { appsgate: string };
+  bin: { gateapp: string };
 };
 /** The compiled binary that package.json publishes. */
-export const BIN = join(ROOT, "packages/cli", CLI_PACKAGE.bin.appsgate);
+export const BIN = join(ROOT, "packages/cli", CLI_PACKAGE.bin.gateapp);
 const TOKEN = "stub-api-token";
 const SMOKE_ID = "stub-client-id";
 const SMOKE_SECRET = "stub-client-secret";
@@ -75,8 +75,8 @@ process.exitCode = exit;
 }
 
 export class CliHarness {
-  readonly dir = mkdtempSync(join(tmpdir(), "appsgate-e2e-"));
-  readonly manifestPath = join(this.dir, "appsgate.fleet.json");
+  readonly dir = mkdtempSync(join(tmpdir(), "gateapp-e2e-"));
+  readonly manifestPath = join(this.dir, "gateapp.fleet.json");
   readonly appDir = join(this.dir, "apps", "portal");
   readonly receiptPath = join(this.dir, ".instance", "receipts", "portal.json");
   readonly fleet: FleetManifest;
@@ -121,10 +121,10 @@ export class CliHarness {
 
     this.write("shims/wrangler", shimSource(this.stubUrl), 0o755);
     this.write(".gitignore", ".instance/\nnode_modules/\ndist/\nshims/\n");
-    this.write("appsgate.fleet.json", JSON.stringify(this.fleet, null, 2));
+    this.write("gateapp.fleet.json", JSON.stringify(this.fleet, null, 2));
     this.writeWranglerConfig({});
     this.write("apps/portal/migrations/0001_init.sql", "CREATE TABLE items (id TEXT PRIMARY KEY);\n");
-    this.write("apps/portal/node_modules/@appsgate/gate/package.json", JSON.stringify({ version: "0.1.0" }));
+    this.write("apps/portal/node_modules/@gateapp/gate/package.json", JSON.stringify({ version: "0.1.0" }));
     await this.git("init", "--quiet", "--initial-branch=main");
     await this.commit("initial");
     return this;
@@ -202,7 +202,7 @@ export class CliHarness {
             PATH: [join(this.dir, "shims"), process.env.PATH ?? ""].join(delimiter),
             HOME: process.env.HOME ?? "",
             GIT_CONFIG_GLOBAL: "/dev/null",
-            APPSGATE_TEST_STUB: this.stubUrl,
+            GATEAPP_TEST_STUB: this.stubUrl,
             CLOUDFLARE_API_TOKEN: TOKEN,
             CF_ACCESS_CLIENT_ID: SMOKE_ID,
             CF_ACCESS_CLIENT_SECRET: SMOKE_SECRET,

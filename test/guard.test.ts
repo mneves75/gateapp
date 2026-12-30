@@ -30,7 +30,7 @@ import {
 const ROOT = resolve(import.meta.dirname, "..");
 
 function tempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "appsgate-guard-"));
+  const dir = mkdtempSync(join(tmpdir(), "gateapp-guard-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -39,7 +39,7 @@ describe("validateManifest", () => {
   const codesOf = (input: unknown) => validateManifest(input).issues.map((i) => i.code);
 
   it("validates the checked-in Acme example manifest covering all 5 app shapes", () => {
-    const raw = JSON.parse(readFileSync(join(ROOT, "examples/acme-client/appsgate.fleet.json"), "utf8"));
+    const raw = JSON.parse(readFileSync(join(ROOT, "examples/acme-client/gateapp.fleet.json"), "utf8"));
     const res = validateManifest(raw);
     expect(res.ok).toBe(true);
     expect(res.manifest?.apps).toHaveLength(5);
@@ -505,7 +505,7 @@ describe("collectPlanContext", () => {
       writeFileSync(join(appDir, "migrations", name), content);
     }
     const fleet = makeFleet();
-    const collect = () => collectPlanContext(join(dir, "appsgate.fleet.json"), firstApp(fleet), fleet);
+    const collect = () => collectPlanContext(join(dir, "gateapp.fleet.json"), firstApp(fleet), fleet);
     return { dir, appDir, collect };
   }
   const receiptFor = (migrations: { name: string; sha256: string }[]) =>

@@ -17,7 +17,7 @@ async function main(): Promise<void> {
   if (!command || command === "--help" || command === "-h") {
     process.stdout.write(
       [
-        "appsgate v0.1.0 — Fail-closed Cloudflare Access fleet CLI",
+        "gateapp v0.1.0 — Fail-closed Cloudflare Access fleet CLI",
         "",
         "Commands:",
         "  validate <manifest>",

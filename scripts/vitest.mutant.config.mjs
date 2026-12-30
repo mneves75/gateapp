@@ -3,11 +3,11 @@ import { defineConfig, mergeConfig } from "vitest/config";
 import baseConfig from "../vitest.config.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
-const mutant = JSON.parse(process.env.APPSGATE_MUTANT ?? "null");
+const mutant = JSON.parse(process.env.GATEAPP_MUTANT ?? "null");
 
 /** Applies one mutation while Vite loads the module. The file on disk is never written. */
 const mutantPlugin = {
-  name: "appsgate-mutant",
+  name: "gateapp-mutant",
   enforce: "pre",
   transform(code, id) {
     if (!mutant || id.split("?")[0] !== resolve(ROOT, mutant.file)) return null;

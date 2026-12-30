@@ -183,7 +183,7 @@ for (const model of MODELS) {
   }
 
   // Negative-control bug replays
-  const tmpDir = mkdtempSync(join(tmpdir(), "appsgate-formal-"));
+  const tmpDir = mkdtempSync(join(tmpdir(), "gateapp-formal-"));
   try {
     const baseCfg = readFileSync(cfgAbs, "utf8");
     for (const replay of model.bugReplays) {
@@ -218,7 +218,7 @@ for (const model of MODELS) {
 
   // Negative control for the TypeScript models: weaken the real production guard in a throwaway copy.
   const { source, target, replacement, expectedInvariant } = model.tlaTsReplay;
-  const copyDir = mkdtempSync(join(tmpdir(), "appsgate-formal-ts-"));
+  const copyDir = mkdtempSync(join(tmpdir(), "gateapp-formal-ts-"));
   try {
     cpSync(join(ROOT, "formal"), join(copyDir, "formal"), { recursive: true });
     const sourcePath = join(copyDir, "formal", source);

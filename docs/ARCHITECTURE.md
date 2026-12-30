@@ -2,22 +2,22 @@
 
 ## First Principles
 
-`appsgate` exists to keep multi-app Cloudflare fleets safe, isolated, and ejectable without introducing a centralized proxy or hidden control plane.
+`gateapp` exists to keep multi-app Cloudflare fleets safe, isolated, and ejectable without introducing a centralized proxy or hidden control plane.
 
 1. **Isolation over convenience:** Every application is its own Cloudflare Worker with its own `wrangler.jsonc`, bindings, Access application (`AUD`), and rate-limit namespace. A bug or outage in one app cannot take down or read the state of another.
-2. **Defense in depth:** Cloudflare Access protects the edge, and `@appsgate/gate` re-verifies the cryptographic `Cf-Access-Jwt-Assertion` inside the Worker. Misconfigured routes or accidental `workers.dev` exposure fail closed.
-3. **Ejectability:** Every scaffolded app and generated Hub outputs plain Wrangler configuration and standard TypeScript. Teams can remove `appsgate` at any time without breaking production traffic.
+2. **Defense in depth:** Cloudflare Access protects the edge, and `@gateapp/gate` re-verifies the cryptographic `Cf-Access-Jwt-Assertion` inside the Worker. Misconfigured routes or accidental `workers.dev` exposure fail closed.
+3. **Ejectability:** Every scaffolded app and generated Hub outputs plain Wrangler configuration and standard TypeScript. Teams can remove `gateapp` at any time without breaking production traffic.
 4. **Executable safety invariants:** Release ordering, gate-before-route activation, one-way migration blocking, and receipt recording are implemented as pure state machines in `formal/` and directly imported by the CLI.
 
 ## Origin and Isolation Matrix
 
-| App Kind        | Runtime                                  | Edge Auth                        | Origin Auth                            | Data / State          | Failure Blast Radius      |
-| --------------- | ---------------------------------------- | -------------------------------- | -------------------------------------- | --------------------- | ------------------------- |
-| `worker`        | Dedicated Worker                         | Access self-hosted app           | `@appsgate/gate` RS256 JWT + allowlist | Own D1/R2/DO bindings | Single app only           |
-| `gated-static`  | Static assets + `run_worker_first: true` | Access self-hosted app           | `createStaticGateHandler`              | None (static bundle)  | Single app only           |
-| `public-static` | Static assets                            | Public (explicit `publicReason`) | Security headers only                  | None (static bundle)  | Single app only           |
-| `companion`     | External/sibling Worker                  | Managed by companion repo        | Companion repo contract                | Companion storage     | External to fleet deploys |
-| `external-link` | External SaaS/service                    | Provider auth                    | Provider auth                          | Provider              | Zero Cloudflare impact    |
+| App Kind        | Runtime                                  | Edge Auth                        | Origin Auth                           | Data / State          | Failure Blast Radius      |
+| --------------- | ---------------------------------------- | -------------------------------- | ------------------------------------- | --------------------- | ------------------------- |
+| `worker`        | Dedicated Worker                         | Access self-hosted app           | `@gateapp/gate` RS256 JWT + allowlist | Own D1/R2/DO bindings | Single app only           |
+| `gated-static`  | Static assets + `run_worker_first: true` | Access self-hosted app           | `createStaticGateHandler`             | None (static bundle)  | Single app only           |
+| `public-static` | Static assets                            | Public (explicit `publicReason`) | Security headers only                 | None (static bundle)  | Single app only           |
+| `companion`     | External/sibling Worker                  | Managed by companion repo        | Companion repo contract               | Companion storage     | External to fleet deploys |
+| `external-link` | External SaaS/service                    | Provider auth                    | Provider auth                         | Provider              | Zero Cloudflare impact    |
 
 ## Deployment Sequence
 
@@ -62,7 +62,7 @@ Every safety claim is paired with an executable negative control:
 - **CLI pipeline:** `test/cli.e2e.test.ts` runs the compiled binary against a local Cloudflare stub and a Wrangler shim, including stale digests, failed smoke checks, and failed rollbacks. No test runs against a live Cloudflare account.
 - **State machines:** every reachable state of the finite models is checked with `everystate` and `tla-ts`, plus bug-variant replays that must fail on the exact expected invariant. This covers state-machine transitions and invariants only, not the behavior of Cloudflare's APIs, Wrangler, or the CLI's I/O code.
 - **Mutation runner:** `scripts/mutate.mjs` requires a passing baseline, then uses three controls to show that it can tell killed, surviving, and invalid mutants apart. Only an assertion failure counts as killed.
-- **Zero leakage:** `scripts/leak-check.mjs` detects emails, account IDs, AUDs, and private keys by structure. Real names belong in a denylist file outside the repository (`APPSGATE_DENYLIST_FILE`). Vitest runs it against planted violations.
+- **Zero leakage:** `scripts/leak-check.mjs` detects emails, account IDs, AUDs, and private keys by structure. Real names belong in a denylist file outside the repository (`GATEAPP_DENYLIST_FILE`). Vitest runs it against planted violations.
 
 ## 2031 Retrospective
 
@@ -75,7 +75,7 @@ Five years from now, the fleet may run dozens of apps across multiple maintainer
 
 ## Kill Criteria
 
-Revisit or retire parts of `appsgate` if:
+Revisit or retire parts of `gateapp` if:
 
 1. Cloudflare introduces native Worker-level cryptographic identity bindings that eliminate the need for manual `Cf-Access-Jwt-Assertion` verification in static asset Workers.
 2. Maintaining formal models drifts from CLI execution paths (mitigated by importing the transition functions directly).

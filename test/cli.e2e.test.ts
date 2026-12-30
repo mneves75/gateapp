@@ -312,7 +312,7 @@ describe.concurrent("compiled binary: smoke failure recovery", () => {
     expect(res.stderr).toContain("smoke_failed");
     expect(cli.wranglerCommands()).toEqual([
       ...FULL_PIPELINE,
-      "rollback version-1 --name acme-portal --message appsgate rollback --yes",
+      "rollback version-1 --name acme-portal --message gateapp rollback --yes",
     ]);
     expect(cli.state.versions[0]).toBe("version-1");
     expect(cli.receipt()).toMatchObject({

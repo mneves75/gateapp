@@ -1,5 +1,5 @@
 {
-  "name": "@appsgate/gate",
+  "name": "@gateapp/gate",
   "version": "0.1.0",
   "license": "MIT",
   "description": "Fail-closed Cloudflare Access JWT verifier, service-token verifier, security headers, and static asset gate Worker factory.",

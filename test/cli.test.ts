@@ -14,7 +14,7 @@ import {
 import { makeFleet } from "./helpers/fleet.js";
 
 function tempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "appsgate-cli-"));
+  const dir = mkdtempSync(join(tmpdir(), "gateapp-cli-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
