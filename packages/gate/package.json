@@ -1,0 +1,29 @@
+{
+  "name": "@appsgate/gate",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "Fail-closed Cloudflare Access JWT verifier, service-token verifier, security headers, and static asset gate Worker factory.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "default": "./dist/testing.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=26.0.0 <27.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "jose": "6.3.1"
+  }
+}

@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "client": "Acme",
+  "accountId": "00000000000000000000000000000000",
+  "mode": "custom-domain",
+  "accessTeamUrl": "https://acme.cloudflareaccess.com",
+  "admins": ["admin@acme.example.com"],
+  "allowlistDomains": ["acme.example.com"],
+  "allowlistEmails": ["contractor@acme-partner.example.org"],
+  "minGateVersion": "0.1.0",
+  "apps": [
+    {
+      "id": "portal",
+      "name": "Acme Operations Portal",
+      "description": "Authenticated Hono Worker API and dashboard backed by D1.",
+      "kind": "worker",
+      "hostname": "portal.acme.example.com",
+      "workerName": "acme-portal",
+      "dir": "./apps/portal",
+      "accessAppId": "00000000-0000-0000-0000-000000000001",
+      "accessAud": "0000000000000000000000000000000000000000000000000000000000000001",
+      "rateLimitNamespaceId": 412890123,
+      "hasD1": true,
+      "d1DatabaseName": "acme-portal-db",
+      "hasDurableObjects": false,
+      "healthPath": "/healthz",
+      "kitVersion": "0.1.0"
+    },
+    {
+      "id": "handbook",
+      "name": "Engineering Handbook",
+      "description": "Gated static documentation site using run_worker_first.",
+      "kind": "gated-static",
+      "hostname": "handbook.acme.example.com",
+      "workerName": "acme-handbook",
+      "dir": "./apps/handbook",
+      "accessAppId": "00000000-0000-0000-0000-000000000002",
+      "accessAud": "0000000000000000000000000000000000000000000000000000000000000002",
+      "rateLimitNamespaceId": 589234110,
+      "healthPath": "/",
+      "kitVersion": "0.1.0"
+    },
+    {
+      "id": "status",
+      "name": "Public Status Page",
+      "description": "Read-only public status page for external customers.",
+      "kind": "public-static",
+      "hostname": "status.acme.example.com",
+      "workerName": "acme-status",
+      "dir": "./apps/status",
+      "publicReason": "Customers require unauthenticated access to incident status updates."
+    },
+    {
+      "id": "reports",
+      "name": "Internal Reports",
+      "description": "Companion HTML publishing instance managed in its own repository.",
+      "kind": "companion",
+      "hostname": "reports.acme.example.com",
+      "rateLimitNamespaceId": 1001
+    },
+    {
+      "id": "billing-saas",
+      "name": "Billing Provider",
+      "description": "External vendor console linked from the Acme directory.",
+      "kind": "external-link",
+      "hostname": "billing.example.org"
+    }
+  ]
+}

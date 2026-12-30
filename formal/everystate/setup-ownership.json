@@ -1,0 +1,15 @@
+{
+  "model": "SetupOwnership",
+  "spec": "formal/tla/SetupOwnership.tla",
+  "config": "formal/tla/SetupOwnership.cfg",
+  "result": "pass",
+  "distinctStates": 10,
+  "generatedStates": 10,
+  "raw": {
+    "status": "ok",
+    "generated": 10,
+    "distinct": 10,
+    "queue": 0,
+    "depth": 5
+  }
+}

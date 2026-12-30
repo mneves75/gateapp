@@ -1,0 +1,33 @@
+# AGENTS.md
+
+## Project Overview
+
+`appsgate` is an independent MIT-licensed pnpm workspace containing:
+
+- `packages/gate` (`@appsgate/gate`): fail-closed Cloudflare Access JWT verifier, service-token verifier, security headers, `run_worker_first` static gate factory, namespace allocator, and local JWKS test issuer.
+- `packages/cli` (`appsgate`): fleet manifest validator, single-account token guard, Access policy verifier, canonical plan digest, migration risk classifier, drift checker, guarded deploy/rollback runner, ejectable app scaffolder, and static Hub generator.
+- `formal/`: executable state machines imported directly by the CLI, checked with `everystate` and `tla`.
+- `docs/`: architecture, threat model, handover runbook, and ADRs `0001`–`0005`.
+- `examples/acme-client/`: fictional reference fleet covering all five app shapes.
+- `site/`: static zero-tracker landing page.
+
+## Non-Negotiable Rules
+
+1. **Zero client leakage:** Never commit real emails, real Cloudflare account IDs, real Access AUDs, `.instance/` files, or real client names. Use fictional `acme` examples (`acme.example.com`, `00000000000000000000000000000000`). Run `pnpm run leak-check`.
+2. **Fail-closed defaults:** Never read unsigned headers, cookies, or `ctx.access` for authentication. Never weaken `verifyAccessIdentity` to accept service tokens. Never add `if (dev) skipAuth`.
+3. **ASCII-only email folding:** Never use Unicode-wide `.trim()` or `.toLowerCase()` on email claims.
+4. **Gate before route:** Access app/policy verification must succeed before deploying or activating a gated Worker route/domain.
+5. **Single-account token guard:** `apply` refuses tokens that can see more than one account or a different account than `manifest.accountId`.
+6. **Never auto-restore D1:** Automated rollback on smoke failure may roll back Worker code only.
+7. **Conventional Commits:** No `Co-Authored-By` trailers.
+8. **Full check gate:** Run `pnpm run check` before committing. It runs build, lint, typecheck, formal verification, unit + real-`workerd` tests, example manifest validation, leak check, and mutation testing.
+
+## Commands
+
+- `pnpm install` — installs workspace dependencies (`minimumReleaseAge: 10080`).
+- `pnpm run build` — compiles `@appsgate/gate` and `appsgate` to `dist/`.
+- `pnpm run check` — executes the full verification suite.
+- `pnpm run test` — runs Vitest unit, CLI, and `workerd` integration tests.
+- `pnpm run verify:formal` — runs `everystate` and `tla-ts` formal checks.
+- `pnpm run mutate` — executes mutation checks against security-critical guards.
+- `pnpm run leak-check` — verifies zero forbidden terms, real emails, or non-placeholder account IDs.

@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'">
+  <meta name="color-scheme" content="light dark">
+  <title>appsgate — Fail-closed Cloudflare Access kit &amp; fleet CLI</title>
+  <meta name="description" content="Independent MIT kit for isolated Cloudflare Workers, strict RS256 Access JWT verification, drift detection, and formally verified fleet releases.">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap header-row">
+      <span class="brand">appsgate</span>
+      <nav aria-label="Primary">
+        <a href="#guarantees">Guarantees</a>
+        <a href="#commands">CLI</a>
+        <a href="#architecture">Architecture</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <p class="eyebrow">Independent MIT Toolkit · Zero Trackers</p>
+      <h1>Isolate every Cloudflare app. Verify every Access JWT inside the Worker.</h1>
+      <p class="lead">
+        <code>appsgate</code> replaces fragile centralized auth gateways with a small fail-closed verification kit, a fleet manifest CLI, and executable formal models verified before every release.
+      </p>
+      <div class="actions">
+        <pre class="install"><code>pnpm add @appsgate/gate &amp;&amp; pnpm add -D appsgate</code></pre>
+      </div>
+    </section>
+
+    <section id="guarantees" class="section">
+      <h2>Enforced invariants</h2>
+      <div class="grid">
+        <article class="panel">
+          <h3>Header-only RS256 verification</h3>
+          <p>Reads only <code>Cf-Access-Jwt-Assertion</code> (capped at 8192 bytes). Never reads cookies, <code>ctx.access</code>, or unsigned identity headers.</p>
+        </article>
+        <article class="panel">
+          <h3>Human and machine isolation</h3>
+          <p>Separate verifiers for human <code>email</code> claims and service-token <code>common_name</code> allowlists. ASCII-only folding blocks Kelvin-sign and whitespace smuggling.</p>
+        </article>
+        <article class="panel">
+          <h3>Single-account deploy guard</h3>
+          <p><code>appsgate apply</code> queries <code>/accounts?per_page=5</code> and refuses tokens that can see more than one account or the wrong account ID.</p>
+        </article>
+        <article class="panel">
+          <h3>Gate before route</h3>
+          <p>Verifies live Access app type, AUD, domain/destination, and policy rules before deployment across both <code>custom-domain</code> and <code>workers.dev</code> modes.</p>
+        </article>
+        <article class="panel">
+          <h3>One-way migration protection</h3>
+          <p>Destructive SQL and Durable Object class changes require explicit opt-in. Automated smoke-failure recovery rolls back Worker code only, never D1.</p>
+        </article>
+        <article class="panel">
+          <h3>Ejectable by construction</h3>
+          <p>Every scaffolded app and generated directory hub outputs standard <code>wrangler.jsonc</code> files with zero proprietary runtime dependency.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="commands" class="section">
+      <h2>Fleet CLI surface</h2>
+      <pre class="code-block"><code>appsgate validate appsgate.fleet.json --output json
+appsgate plan appsgate.fleet.json --app portal --output json
+appsgate apply appsgate.fleet.json --app portal --plan-digest &lt;sha256&gt;
+appsgate doctor appsgate.fleet.json --output json
+appsgate rollback appsgate.fleet.json --app portal --to &lt;version&gt;
+appsgate new --kind gated-static --id handbook --name "Handbook" --hostname handbook.acme.example.com --out ./apps/handbook
+appsgate hub build appsgate.fleet.json --out ./dist/hub --lang en-US</code></pre>
+    </section>
+
+    <section id="architecture" class="section">
+      <h2>Verified by code, not slides</h2>
+      <p class="body-copy">
+        Pure TypeScript state machines in <code>formal/release-lifecycle.ts</code> and <code>formal/setup-ownership.ts</code> are imported directly by the CLI, exhaustively checked with <code>everystate</code> and <code>tla-ts</code>, and paired with negative-control bug replays. Runtime guards are tested against real <code>workerd</code> and mutated with <code>scripts/mutate.mjs</code>.
+      </p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-row">
+      <p>MIT License · Independent project, not affiliated with Cloudflare, Inc. or Appgate, Inc.</p>
+      <p>Node &gt;=26 &lt;27 · Zero external scripts or telemetry</p>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,15 @@
+{
+  "model": "ReleaseLifecycle",
+  "spec": "formal/tla/ReleaseLifecycle.tla",
+  "config": "formal/tla/ReleaseLifecycle.cfg",
+  "result": "pass",
+  "distinctStates": 256,
+  "generatedStates": 440,
+  "raw": {
+    "status": "ok",
+    "generated": 440,
+    "distinct": 256,
+    "queue": 0,
+    "depth": 9
+  }
+}
