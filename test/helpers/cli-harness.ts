@@ -41,6 +41,7 @@ export interface StubState {
   /** Paths that answer 200 without authentication. */
   openPaths: string[];
   failApiPaths: string[];
+  deployFails: boolean;
   rollbackFails: boolean;
 }
 
@@ -99,6 +100,7 @@ export class CliHarness {
       brokenVersions: {},
       openPaths: [],
       failApiPaths: [],
+      deployFails: false,
       rollbackFails: false,
     };
   }
@@ -144,9 +146,14 @@ export class CliHarness {
   }
 
   writeWranglerConfig(extra: Record<string, unknown>): void {
+    const isCustomDomain = this.fleet.mode === "custom-domain";
+    const hostname = this.fleet.apps[0]?.hostname ?? "portal.acme.example.com";
     const config = {
       name: "acme-portal",
       main: "src/index.ts",
+      workers_dev: !isCustomDomain,
+      preview_urls: false,
+      ...(isCustomDomain ? { routes: [{ pattern: hostname, custom_domain: true }] } : {}),
       d1_databases: [{ binding: "DB", database_name: "acme-portal-db", database_id: "local" }],
       ...extra,
     };
@@ -310,6 +317,7 @@ export class CliHarness {
       return { stdout: '{ "bookmark": "bookmark-1" }\n', stderr: "", exit: 0 };
     }
     if (command === "deploy" && !call.args.includes("--dry-run")) {
+      if (this.state.deployFails) return { stdout: "", stderr: "stub deploy failed\n", exit: 1 };
       const version = `version-${this.state.versions.length + 1}`;
       this.state.versions.unshift(version);
       this.state.workerExists = true;

@@ -208,7 +208,13 @@ export async function rollbackWorker(
     env,
   );
   if (!run.ok) {
-    return { ok: false, restoredVersion: null, error: `wrangler rollback failed: ${run.stderr.trim()}` };
+    let observed: string | null = null;
+    try {
+      observed = (await reader.workerDeployments(target.workerName)).activeVersion;
+    } catch {
+      observed = null;
+    }
+    return { ok: false, restoredVersion: observed, error: `wrangler rollback failed: ${run.stderr.trim()}` };
   }
   const { activeVersion } = await reader.workerDeployments(target.workerName);
   if (activeVersion !== version) {

@@ -94,6 +94,29 @@ describe("evaluateAppDrift", () => {
     const linkFleet = makeFleet({ apps: [{ ...app, kind: "external-link" }] });
     expect(evaluateAppDrift(firstApp(linkFleet), linkFleet, {}).status).toBe("not-managed");
   });
+
+  it("requires workers.dev enabled in workers-dev mode", () => {
+    const workersDevHost = "acme-portal.acme-team.workers.dev";
+    const workersDevFleet = makeFleet({
+      mode: "workers-dev",
+      apps: [{ ...app, hostname: workersDevHost }],
+    });
+    const accessApp = makeLiveAccessApp(workersDevFleet, {
+      destinations: [{ type: "public", uri: workersDevHost }],
+    });
+    const disabled = evaluate(
+      { accessApp, accountSubdomain: "acme-team", workersDevEnabled: false },
+      workersDevFleet,
+    );
+    expect(disabled).toMatchObject({ status: "drift", ok: false });
+    expect(disabled.findings.map((f) => f.code)).toContain("workers_dev_disabled");
+
+    const enabled = evaluate(
+      { accessApp, accountSubdomain: "acme-team", workersDevEnabled: true },
+      workersDevFleet,
+    );
+    expect(enabled).toMatchObject({ status: "healthy", ok: true, findings: [] });
+  });
 });
 
 describe("collectLiveState", () => {

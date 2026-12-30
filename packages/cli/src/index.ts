@@ -88,8 +88,13 @@ export { assessWorkerOwnership, type LiveWorkerIdentity, type OwnershipAssessmen
 export {
   type ApplyReceipt,
   ApplyReceiptSchema,
+  clearMigrationBarrier,
   defaultReceiptDir,
+  type MigrationBarrier,
+  MigrationBarrierSchema,
+  readMigrationBarrier,
   readReceipt,
+  writeMigrationBarrier,
   writeReceipt,
 } from "./receipt.js";
 export { findOneWaySql, splitSqlStatements } from "./sql.js";
@@ -97,5 +102,6 @@ export {
   type DurableObjectSnapshot,
   diffDurableObjects,
   loadWranglerConfig,
+  validateWranglerRoutes,
   type WranglerConfig,
 } from "./wrangler-config.js";

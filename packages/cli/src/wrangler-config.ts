@@ -5,6 +5,7 @@ import { type ParseError, parse as parseJsonc } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
 import { z } from "zod";
 import { CliError, EXIT_CODES } from "./exit-codes.js";
+import type { AppSpec, FleetManifest } from "./manifest.js";
 
 const CONFIG_NAMES = ["wrangler.json", "wrangler.jsonc", "wrangler.toml"] as const;
 const DESTRUCTIVE_MIGRATION_KEYS = ["deleted_classes", "renamed_classes", "transferred_classes"] as const;
@@ -26,6 +27,11 @@ export interface WranglerConfig {
   readonly assetsDirectory: string | null;
   readonly d1Databases: readonly Record<string, unknown>[];
   readonly durableObjects: DurableObjectSnapshot;
+  readonly workersDev: boolean | null;
+  readonly previewUrls: boolean | null;
+  readonly runWorkerFirst: boolean | null;
+  readonly hasInvalidRoutes: boolean;
+  readonly rawRoutes: readonly unknown[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -112,7 +118,112 @@ export function loadWranglerConfig(appDir: string): WranglerConfig | null {
     assetsDirectory: typeof assets.directory === "string" ? assets.directory : null,
     d1Databases: records(config.d1_databases),
     durableObjects: snapshotDurableObjects(config),
+    workersDev: typeof config.workers_dev === "boolean" ? config.workers_dev : null,
+    previewUrls: typeof config.preview_urls === "boolean" ? config.preview_urls : null,
+    runWorkerFirst: typeof assets.run_worker_first === "boolean" ? assets.run_worker_first : null,
+    hasInvalidRoutes: config.routes !== undefined && !Array.isArray(config.routes),
+    rawRoutes: [
+      ...(config.route !== undefined ? [config.route] : []),
+      ...(Array.isArray(config.routes) ? config.routes : []),
+    ],
   };
+}
+
+function parseRouteHost(
+  entry: unknown,
+): { host: string; fullHost: boolean; customDomain: boolean } | { error: string } {
+  let pattern: string;
+  let customDomain = false;
+  if (typeof entry === "string") {
+    pattern = entry;
+  } else if (isRecord(entry) && typeof entry.pattern === "string") {
+    pattern = entry.pattern;
+    customDomain = entry.custom_domain === true;
+    if (entry.custom_domain !== undefined && typeof entry.custom_domain !== "boolean") {
+      return { error: `route "${pattern}" has non-boolean custom_domain` };
+    }
+  } else {
+    return { error: `invalid Wrangler route entry: ${JSON.stringify(entry)}` };
+  }
+
+  const trimmed = pattern.trim();
+  if (!trimmed) return { error: "empty Wrangler route pattern" };
+
+  if (customDomain) {
+    if (trimmed.includes("://") || trimmed.includes("/") || trimmed.includes("*")) {
+      return { error: `custom_domain route "${trimmed}" must be a bare exact hostname` };
+    }
+    return { host: trimmed.toLowerCase(), fullHost: true, customDomain: true };
+  }
+
+  const match = /^(?:https?:\/\/)?([^/\s]+)(\/.*)?$/i.exec(trimmed);
+  const host = match?.[1]?.toLowerCase() ?? "";
+  const path = match?.[2] ?? "";
+  if (!host || host.includes("*")) {
+    return { error: `route "${trimmed}" uses an invalid or wildcard host` };
+  }
+  return { host, fullHost: path === "/*", customDomain: false };
+}
+
+/**
+ * Verifies that Wrangler's effective route and exposure settings match the manifest mode and
+ * hostname. Any violation blocks authorization before deploy.
+ */
+export function validateWranglerRoutes(
+  config: WranglerConfig,
+  app: AppSpec,
+  manifest: FleetManifest,
+): string[] {
+  const violations: string[] = [];
+
+  if (config.previewUrls !== false) {
+    violations.push("preview_urls must be explicitly set to false");
+  }
+  if (app.kind === "gated-static" && config.assetsDirectory !== null && config.runWorkerFirst !== true) {
+    violations.push("assets.run_worker_first must be true for gated-static apps");
+  }
+  if (config.hasInvalidRoutes) {
+    violations.push("routes must be an array");
+  }
+
+  if (manifest.mode === "workers-dev") {
+    if (config.workersDev !== true) {
+      violations.push("workers_dev must be true in workers-dev mode");
+    }
+    if (config.rawRoutes.length > 0) {
+      violations.push("custom routes are not allowed in workers-dev mode");
+    }
+    return violations;
+  }
+
+  if (config.workersDev !== false) {
+    violations.push("workers_dev must be explicitly set to false in custom-domain mode");
+  }
+  if (config.rawRoutes.length === 0) {
+    violations.push(`custom-domain mode requires a route covering "${app.hostname}"`);
+    return violations;
+  }
+
+  const expectedHost = app.hostname.toLowerCase();
+  let coversFullHost = false;
+  for (const entry of config.rawRoutes) {
+    const parsed = parseRouteHost(entry);
+    if ("error" in parsed) {
+      violations.push(parsed.error);
+      continue;
+    }
+    if (parsed.host !== expectedHost) {
+      violations.push(`route host "${parsed.host}" does not match manifest hostname "${expectedHost}"`);
+      continue;
+    }
+    if (parsed.fullHost) coversFullHost = true;
+  }
+  if (!coversFullHost) {
+    violations.push(
+      `custom-domain mode requires a full-host route (custom_domain: true or "${expectedHost}/*")`,
+    );
+  }
+  return violations;
 }
 
 /**

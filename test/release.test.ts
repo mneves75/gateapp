@@ -15,10 +15,13 @@ import {
   buildPlan,
   CliError,
   executeApply,
+  executeRollback,
   type LiveEvidence,
   type PlanContext,
+  readMigrationBarrier,
   readReceipt,
   verifyRollbackAllowed,
+  writeReceipt,
 } from "../packages/cli/src/index.js";
 import { firstApp, makeFleet, makeLiveAccessApp, OTHER_ACCOUNT_ID } from "./helpers/fleet.js";
 
@@ -96,7 +99,7 @@ function setup(context: PlanContext = planContext()) {
       deps(overrides),
     );
   const receipt = () => readReceipt(receiptDir, firstApp(fleet), fleet);
-  return { run, log, evidence, receiptDir, receipt };
+  return { run, log, evidence, receiptDir, receipt, manifestPath, deps };
 }
 
 describe("executeApply", () => {
@@ -196,6 +199,77 @@ describe("executeApply", () => {
     expect(log).not.toContain("runDeploy");
     expect(receipt()).toBeNull();
   });
+
+  it("blocks rollback after a one-way migration succeeds and deploy fails", async () => {
+    const oneWay = setup(planContext({ sqlFiles: [{ name: "2.sql", content: "DROP TABLE a;" }] }));
+    writeReceipt(oneWay.receiptDir, {
+      schemaVersion: 1,
+      appId: "portal",
+      workerName: "acme-portal",
+      hostname: "portal.acme.example.com",
+      accountId: fleet.accountId,
+      accessAud: firstApp(fleet).accessAud ?? null,
+      commitSha: "prev",
+      planDigest: "0".repeat(64),
+      deployedVersion: "v2",
+      previousVersion: "v1",
+      migrationRisk: "additive",
+      d1DatabaseName: "acme-portal-db",
+      migrations: [],
+      wranglerConfig: { classes: [], migrations: [], exports: {} },
+      gateVersion: "0.1.0",
+      d1Bookmark: "bm-1",
+      d1Restored: false,
+      smokePassed: true,
+      smokeError: null,
+      rolledBack: false,
+      rollbackError: null,
+      appliedAt: "2026-01-01T00:00:00.000Z",
+    });
+    await expect(
+      oneWay.run(
+        { runDeploy: async () => ({ ok: false, version: "", error: "deploy boom" }) },
+        { allowOneWay: true },
+      ),
+    ).rejects.toThrow(/Deploy failed/);
+    expect(readMigrationBarrier(oneWay.receiptDir, firstApp(fleet), fleet)?.migrationRisk).toBe(
+      "one-way-sql",
+    );
+    for (const dryRun of [true, false]) {
+      await expect(
+        executeRollback(
+          { manifestPath: oneWay.manifestPath, appId: "portal", dryRun },
+          {
+            fetchFn: oneWay.deps().fetchFn,
+            apiToken: "test-token",
+            receiptDir: oneWay.receiptDir,
+            runRollback: async () => ({ ok: true, restoredVersion: "v1" }),
+          },
+        ),
+      ).rejects.toMatchObject({ code: "rollback_blocked" });
+    }
+    expect(oneWay.log).toContain("runMigrations");
+  });
+
+  it("rejects Wrangler route violations and incomplete migration discovery even with --allow-one-way", async () => {
+    const badRoutes = setup(planContext({ wranglerRouteViolations: ["workers_dev must be false"] }));
+    await expect(badRoutes.run()).rejects.toMatchObject({ code: "wrangler_route_mismatch" });
+    expect(badRoutes.log).not.toContain("runBuild");
+    expect(badRoutes.log).not.toContain("runDeploy");
+
+    const incomplete = setup(
+      planContext({
+        unknownReasons: ["custom D1 migrations_pattern is not supported"],
+        migrationDiscoveryIncomplete: true,
+      }),
+    );
+    await expect(incomplete.run({}, { allowOneWay: true })).rejects.toMatchObject({
+      code: "migration_discovery_incomplete",
+    });
+    expect(incomplete.log).not.toContain("runBuild");
+    expect(incomplete.log).not.toContain("runMigrations");
+    expect(incomplete.log).not.toContain("runDeploy");
+  });
 });
 
 describe("executeApply smoke recovery", () => {
@@ -222,19 +296,96 @@ describe("executeApply smoke recovery", () => {
     expect(receipt()).toMatchObject({ rolledBack: true, smokePassed: false, deployedVersion: "v1" });
   });
 
-  it.each<[string, ApplyDependencies["runRollback"], string]>([
+  it.each<[string, ApplyDependencies["runRollback"], string, string]>([
     [
       "reports failure",
       async () => ({ ok: false, restoredVersion: null, error: "API refused" }),
       "API refused",
+      "unknown",
     ],
-    ["restores another version", async () => ({ ok: true, restoredVersion: "v0" }), "reported version v0"],
-    ["throws", () => Promise.reject(new Error("spawn failed")), "spawn failed"],
-  ])("never records rolledBack when the rollback %s", async (_name, runRollback, error) => {
+    [
+      "restores another version",
+      async () => ({ ok: true, restoredVersion: "v0" }),
+      "reported version v0",
+      "v0",
+    ],
+    [
+      "reports an unexpected live version on failure",
+      async () => ({ ok: false, restoredVersion: "v4", error: "still on v4" }),
+      "still on v4",
+      "v4",
+    ],
+    ["throws", () => Promise.reject(new Error("spawn failed")), "spawn failed", "unknown"],
+  ])("never records rolledBack when the rollback %s", async (_name, runRollback, error, observed) => {
     const { run, receipt } = setup();
     await expect(run({ smokeCheck: brokenSmoke, runRollback })).rejects.toThrow(/rolledBack=false/);
-    expect(receipt()).toMatchObject({ rolledBack: false, deployedVersion: "v2", smokePassed: false });
+    expect(receipt()).toMatchObject({ rolledBack: false, deployedVersion: observed, smokePassed: false });
     expect(receipt()?.rollbackError).toContain(error);
+  });
+
+  it("preserves observed version on failed manual rollback and blocks unknown live version", async () => {
+    const { manifestPath, receiptDir, receipt } = setup();
+    writeReceipt(receiptDir, {
+      schemaVersion: 1,
+      appId: "portal",
+      workerName: "acme-portal",
+      hostname: "portal.acme.example.com",
+      accountId: fleet.accountId,
+      accessAud: firstApp(fleet).accessAud ?? null,
+      commitSha: "abc",
+      planDigest: "0".repeat(64),
+      deployedVersion: "v3",
+      previousVersion: "v2",
+      migrationRisk: "additive",
+      d1DatabaseName: "acme-portal-db",
+      migrations: [],
+      wranglerConfig: { classes: [], migrations: [], exports: {} },
+      gateVersion: "0.1.0",
+      d1Bookmark: null,
+      d1Restored: false,
+      smokePassed: true,
+      smokeError: null,
+      rolledBack: false,
+      rollbackError: null,
+      appliedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const fetchFn = async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/deployments")) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            result: { deployments: [{ versions: [{ version_id: "v3", percentage: 100 }] }] },
+          }),
+        );
+      }
+      return new Response(JSON.stringify({ success: true, result: [{ id: fleet.accountId }] }));
+    };
+    await expect(
+      executeRollback(
+        { manifestPath, appId: "portal" },
+        {
+          fetchFn,
+          apiToken: "test-token",
+          receiptDir,
+          runRollback: async () => ({ ok: false, restoredVersion: "v4", error: "drifted" }),
+        },
+      ),
+    ).rejects.toMatchObject({ code: "rollback_failed" });
+    expect(receipt()).toMatchObject({ deployedVersion: "v4", gateVersion: null, rolledBack: false });
+
+    writeReceipt(receiptDir, { ...(receipt() as ApplyReceipt), deployedVersion: "unknown" });
+    await expect(
+      executeRollback(
+        { manifestPath, appId: "portal" },
+        {
+          fetchFn,
+          apiToken: "test-token",
+          receiptDir,
+          runRollback: async () => ({ ok: true, restoredVersion: "v2" }),
+        },
+      ),
+    ).rejects.toMatchObject({ code: "receipt_unknown_version" });
   });
 
   it("records why there was no rollback on a first deploy or across a one-way migration", async () => {

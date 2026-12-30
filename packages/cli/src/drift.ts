@@ -129,6 +129,8 @@ export function evaluateAppDrift(
     unknown("workers_dev_uncollected", "workers.dev state was not collected");
   } else if (fleet.mode === "custom-domain" && liveState.workersDevEnabled === true) {
     error("workers_dev_enabled", `workers.dev is enabled on custom-domain app "${manifestApp.id}"`);
+  } else if (fleet.mode === "workers-dev" && liveState.workersDevEnabled === false) {
+    error("workers_dev_disabled", `workers.dev is disabled on workers-dev app "${manifestApp.id}"`);
   }
 
   if (liveState.previewUrlsEnabled === undefined) {

@@ -18,7 +18,13 @@ import { CliError, EXIT_CODES } from "../exit-codes.js";
 import { type FetchLike, verifySingleAccountToken } from "../guard.js";
 import { findDeployableApp, loadManifestFile } from "../manifest.js";
 import { assertKnownFlags, formatOutput, getBoolFlag, getStringFlag, type ParsedArgs } from "../output.js";
-import { type ApplyReceipt, defaultReceiptDir, readReceipt, writeReceipt } from "../receipt.js";
+import {
+  type ApplyReceipt,
+  defaultReceiptDir,
+  readMigrationBarrier,
+  readReceipt,
+  writeReceipt,
+} from "../receipt.js";
 import { loadWranglerConfig } from "../wrangler-config.js";
 import { resolveAppDir } from "./plan.js";
 
@@ -96,6 +102,15 @@ export async function executeRollback(
   const manifest = loadManifestFile(options.manifestPath);
   const app = findDeployableApp(manifest, options.appId);
 
+  const barrier = readMigrationBarrier(deps.receiptDir, app, manifest);
+  if (barrier && isOneWayRisk(barrier.migrationRisk)) {
+    throw new CliError(
+      "rollback_blocked",
+      `Rollback blocked for "${app.id}": unresolved one-way migration barrier (${barrier.migrationRisk}) from plan ${barrier.planDigest}; reconcile the failed release before rolling back`,
+      EXIT_CODES.FORBIDDEN,
+    );
+  }
+
   const receipt = readReceipt(deps.receiptDir, app, manifest);
   if (!receipt) {
     throw new CliError(
@@ -105,6 +120,13 @@ export async function executeRollback(
     );
   }
   const fromVersion = receipt.deployedVersion;
+  if (fromVersion === "unknown") {
+    throw new CliError(
+      "receipt_unknown_version",
+      `Receipt for "${app.id}" has unknown live version; reconcile before rolling back`,
+      EXIT_CODES.FORBIDDEN,
+    );
+  }
   const targetVersion = receipt.previousVersion;
   if (!targetVersion || targetVersion === fromVersion) {
     throw new CliError(
@@ -141,17 +163,30 @@ export async function executeRollback(
 
   if (options.dryRun) return { executed: false, fromVersion, targetVersion, receipt };
 
-  const result = await withTempDir("appsgate-wrangler-", (home) =>
-    deps.runRollback(targetVersion, wranglerEnv(home, deps.apiToken, manifest.accountId)),
-  );
+  let result: RollbackRunResult;
+  try {
+    result = await withTempDir("appsgate-wrangler-", (home) =>
+      deps.runRollback(targetVersion, wranglerEnv(home, deps.apiToken, manifest.accountId)),
+    );
+  } catch (err) {
+    result = {
+      ok: false,
+      restoredVersion: null,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
   const rolledBack = result.ok && result.restoredVersion === targetVersion;
+  const effectiveVersion = rolledBack ? targetVersion : (result.restoredVersion ?? "unknown");
   const updated: ApplyReceipt = {
     ...receipt,
-    deployedVersion: rolledBack ? targetVersion : fromVersion,
+    deployedVersion: effectiveVersion,
     // The gate version was recorded for the version that is no longer live.
-    gateVersion: rolledBack ? null : receipt.gateVersion,
+    gateVersion: effectiveVersion === fromVersion ? receipt.gateVersion : null,
     rolledBack,
-    rollbackError: rolledBack ? null : (result.error ?? "rollback did not restore the previous version"),
+    rollbackError: rolledBack
+      ? null
+      : (result.error ??
+        `rollback reported version ${result.restoredVersion ?? "none"}, expected ${targetVersion}`),
   };
   writeReceipt(deps.receiptDir, updated);
   if (!rolledBack) {

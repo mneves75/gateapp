@@ -231,6 +231,63 @@ writeFileSync("dist/build-env.json", JSON.stringify(process.env));
     expect(cli.receipt()?.migrationRisk).toBe("one-way-sql");
   });
 
+  it("blocks rollback after a one-way migration runs and deploy fails", async ({ cli }) => {
+    expectExit(await cli.planAndApply(), 0);
+    cli.write("apps/portal/migrations/0002_drop.sql", "DROP TABLE items;\n");
+    await cli.commit("one-way drop");
+    cli.state.deployFails = true;
+    const failed = await cli.planAndApply("--allow-one-way");
+    expectExit(failed, 8);
+    expect(failed.stderr).toContain("deploy_failed");
+
+    const rollback = await cli.run([
+      "rollback",
+      cli.manifestPath,
+      "--app",
+      "portal",
+      "--dry-run",
+      "--output",
+      "json",
+    ]);
+    expectExit(rollback, 3);
+    expect(rollback.stderr).toContain("rollback_blocked");
+  });
+
+  it("rejects Wrangler route and exposure violations before running any command", async ({ cli }) => {
+    for (const extra of [
+      { routes: [{ pattern: "other.acme.example.com", custom_domain: true }] },
+      { workers_dev: true },
+      { preview_urls: true },
+    ]) {
+      cli.writeWranglerConfig(extra);
+      await cli.commit("invalid route or exposure");
+      const res = await cli.planAndApply();
+      expectExit(res, 3);
+      expect(res.stderr).toContain("wrangler_route_mismatch");
+      expect(cli.calls).toEqual([]);
+    }
+  });
+
+  it("refuses custom migrations_pattern even with --allow-one-way", async ({ cli }) => {
+    cli.writeWranglerConfig({
+      d1_databases: [
+        {
+          binding: "DB",
+          database_name: "acme-portal-db",
+          database_id: "local",
+          migrations_pattern: "**/*.sql",
+        },
+      ],
+    });
+    await cli.commit("custom migration pattern");
+    const plan = await cli.plan();
+    expect(plan.migrationRisk).toBe("one-way-unknown");
+    const res = await cli.apply(plan.planDigest, "--allow-one-way");
+    expectExit(res, 3);
+    expect(res.stderr).toContain("migration_discovery_incomplete");
+    expect(cli.calls).toEqual([]);
+  });
+
   it("detects a deleted Durable Object class against the last receipt's config snapshot", async ({ cli }) => {
     const counter = { name: "COUNTER", class_name: "Counter" };
     const v1 = { tag: "v1", new_sqlite_classes: ["Counter"] };

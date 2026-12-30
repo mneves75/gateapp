@@ -194,6 +194,29 @@ export const MUTATIONS = [
 
   ...define("packages/cli/src/commands/plan.ts", "test/guard.test.ts", [
     ["plan ignores edited applied migrations", "if (current.get(name) !== hash) {", "if (false) {"],
+    [
+      "plan accepts binding-alias D1 match",
+      "if (!binding || binding.database_name !== app.d1DatabaseName) {",
+      "if (!binding) {",
+    ],
+  ]),
+
+  ...define("packages/cli/src/wrangler-config.ts", "test/guard.test.ts", [
+    [
+      "wrangler route guard allows workers_dev in custom-domain mode",
+      "if (config.workersDev !== false) {",
+      "if (false) {",
+    ],
+    [
+      "wrangler route guard allows unrelated route host",
+      "if (parsed.host !== expectedHost) {",
+      "if (false) {",
+    ],
+    [
+      "wrangler route guard allows preview_urls enabled",
+      "if (config.previewUrls !== false) {",
+      "if (false) {",
+    ],
   ]),
 
   ...define("packages/cli/src/commands/apply.ts", "test/release.test.ts", [
@@ -227,6 +250,29 @@ export const MUTATIONS = [
       "[302, 401, 403].includes(unauthStatus)",
       "[200, 302, 401, 403].includes(unauthStatus)",
     ],
+    [
+      "apply skips migration barrier before one-way mutation",
+      "if (isOneWayRisk(plan.migrationRisk)) {\n      writeMigrationBarrier(deps.receiptDir, {",
+      "if (false) {\n      writeMigrationBarrier(deps.receiptDir, {",
+    ],
+    [
+      "apply allows incomplete migration discovery",
+      "if (context.migrationDiscoveryIncomplete === true) {",
+      "if (false) {",
+    ],
+    [
+      "apply skips Wrangler route violations",
+      "if ((context.wranglerRouteViolations?.length ?? 0) > 0) {",
+      "if (false) {",
+    ],
+  ]),
+
+  ...define("packages/cli/src/commands/rollback.ts", "test/release.test.ts", [
+    [
+      "rollback ignores pending one-way migration barrier",
+      "if (barrier && isOneWayRisk(barrier.migrationRisk)) {",
+      "if (false) {",
+    ],
   ]),
 
   ...define("formal/release-lifecycle.ts", "test/release.test.ts", [
@@ -253,6 +299,11 @@ export const MUTATIONS = [
     [
       "drift ignores workers_dev enabled in custom-domain mode",
       'if (fleet.mode === "custom-domain" && liveState.workersDevEnabled === true) {',
+      "if (false) {",
+    ],
+    [
+      "drift ignores workers_dev disabled in workers-dev mode",
+      'if (fleet.mode === "workers-dev" && liveState.workersDevEnabled === false) {',
       "if (false) {",
     ],
     ["drift ignores preview_urls enabled", "if (liveState.previewUrlsEnabled === true) {", "if (false) {"],

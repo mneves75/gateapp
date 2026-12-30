@@ -52,8 +52,16 @@ import {
   type ParsedArgs,
 } from "../output.js";
 import { assessWorkerOwnership } from "../ownership.js";
-import { type ApplyReceipt, defaultReceiptDir, readReceipt, writeReceipt } from "../receipt.js";
-import { loadWranglerConfig } from "../wrangler-config.js";
+import {
+  type ApplyReceipt,
+  clearMigrationBarrier,
+  defaultReceiptDir,
+  readMigrationBarrier,
+  readReceipt,
+  writeMigrationBarrier,
+  writeReceipt,
+} from "../receipt.js";
+import { loadWranglerConfig, validateWranglerRoutes } from "../wrangler-config.js";
 import { buildPlan, collectPlanContext, type PlanContext, resolveAppDir } from "./plan.js";
 
 export interface LiveEvidence {
@@ -178,6 +186,15 @@ export async function preflightApply(options: ApplyOptions, deps: ApplyDependenc
     message: tokenCheck.reason,
   });
 
+  if ((context.wranglerRouteViolations?.length ?? 0) > 0) {
+    throw new CliError(
+      "wrangler_route_mismatch",
+      `Wrangler route/exposure config violates manifest for "${app.id}": ${(context.wranglerRouteViolations ?? []).join("; ")}`,
+      EXIT_CODES.FORBIDDEN,
+      context.wranglerRouteViolations,
+    );
+  }
+
   const evidence = await deps.loadLiveEvidence();
   const isGated = isGatedApp(app.kind);
   let setup = advanceSetup(
@@ -232,6 +249,15 @@ export async function preflightApply(options: ApplyOptions, deps: ApplyDependenc
     { code: "access_policy_mismatch", exit: EXIT_CODES.DRIFT },
   );
 
+  if (context.migrationDiscoveryIncomplete === true) {
+    throw new CliError(
+      "migration_discovery_incomplete",
+      `Cannot apply "${app.id}": D1 migration discovery is incomplete (${context.unknownReasons.join("; ")})`,
+      EXIT_CODES.FORBIDDEN,
+      context.unknownReasons,
+    );
+  }
+
   if (isOneWayRisk(plan.migrationRisk) && !options.allowOneWay) {
     throw new CliError(
       "one_way_blocked",
@@ -254,6 +280,11 @@ export async function executeApply(options: ApplyOptions, deps: ApplyDependencie
 
   // A release that could not be recorded must not start.
   mkdirSync(deps.receiptDir, { recursive: true });
+  const existingBarrier = readMigrationBarrier(deps.receiptDir, app, manifest);
+  const effectiveMigrationRisk =
+    existingBarrier && isOneWayRisk(existingBarrier.migrationRisk) && !isOneWayRisk(plan.migrationRisk)
+      ? existingBarrier.migrationRisk
+      : plan.migrationRisk;
 
   return await withTempDir("appsgate-wrangler-", async (wranglerHome) => {
     const env = wranglerEnv(wranglerHome, deps.apiToken, manifest.accountId);
@@ -294,7 +325,22 @@ export async function executeApply(options: ApplyOptions, deps: ApplyDependencie
       throw new CliError("deploy_blocked", mayDeploy.reason, EXIT_CODES.FORBIDDEN);
     }
 
-    if (d1DatabaseName && context.sqlFiles.length > 0) {
+    if (isOneWayRisk(plan.migrationRisk)) {
+      writeMigrationBarrier(deps.receiptDir, {
+        schemaVersion: 1,
+        appId: app.id,
+        workerName: plan.workerName,
+        accountId: manifest.accountId,
+        d1DatabaseName,
+        planDigest: plan.planDigest,
+        migrationRisk: plan.migrationRisk,
+        d1Bookmark,
+        migrations: context.sqlFiles.map((file) => file.name),
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    if (d1DatabaseName && (context.sqlFiles.length > 0 || plan.migrationRisk === "one-way-unknown")) {
       const migrated = await deps.runMigrations(d1DatabaseName, env);
       if (!migrated.ok) {
         throw new CliError("migration_failed", `D1 migration failed: ${migrated.stderr}`, EXIT_CODES.DRIFT);
@@ -333,25 +379,29 @@ export async function executeApply(options: ApplyOptions, deps: ApplyDependencie
     });
 
     let rolledBack = false;
+    let rollbackAttempted = false;
+    let rollbackObservedVersion: string | null = null;
     let rollbackError: string | null = null;
     if (!smokePassed) {
       const target = evidence.previousVersion;
       const authorized = transitionRelease(release, {
         type: "rollback",
         targetVersion: target ?? "none",
-        crossesOneWay: isOneWayRisk(plan.migrationRisk),
+        crossesOneWay: isOneWayRisk(effectiveMigrationRisk),
       });
       if (!target) {
         rollbackError = "there is no previous version to roll back to";
       } else if (!authorized.ok) {
         rollbackError = authorized.reason;
       } else {
+        rollbackAttempted = true;
         let result: RollbackRunResult;
         try {
           result = await deps.runRollback(appDir, target, env);
         } catch (err) {
           result = { ok: false, restoredVersion: null, error: errorMessage(err) };
         }
+        rollbackObservedVersion = result.restoredVersion;
         rolledBack = result.ok && result.restoredVersion === target;
         if (rolledBack) {
           release = authorized.state;
@@ -364,6 +414,13 @@ export async function executeApply(options: ApplyOptions, deps: ApplyDependencie
       }
     }
 
+    const deployedVersion =
+      rolledBack && evidence.previousVersion
+        ? evidence.previousVersion
+        : rollbackAttempted
+          ? (rollbackObservedVersion ?? "unknown")
+          : deployed.version;
+
     const receipt: ApplyReceipt = {
       schemaVersion: 1,
       appId: app.id,
@@ -373,13 +430,16 @@ export async function executeApply(options: ApplyOptions, deps: ApplyDependencie
       accessAud: app.accessAud ?? null,
       commitSha: plan.commitSha,
       planDigest: plan.planDigest,
-      deployedVersion: rolledBack && evidence.previousVersion ? evidence.previousVersion : deployed.version,
+      deployedVersion,
       previousVersion: evidence.previousVersion,
-      migrationRisk: plan.migrationRisk,
+      migrationRisk: effectiveMigrationRisk,
       d1DatabaseName,
       migrations: [...context.migrations],
       wranglerConfig: context.durableObjects,
-      gateVersion: isGated && !rolledBack ? (deps.gateVersion?.() ?? null) : null,
+      gateVersion:
+        isGated && !rolledBack && deployedVersion === deployed.version
+          ? (deps.gateVersion?.() ?? null)
+          : null,
       d1Bookmark,
       d1Restored: false,
       smokePassed,
@@ -389,6 +449,7 @@ export async function executeApply(options: ApplyOptions, deps: ApplyDependencie
       appliedAt: new Date().toISOString(),
     };
     writeReceipt(deps.receiptDir, receipt);
+    clearMigrationBarrier(deps.receiptDir, app.id);
 
     if (!smokePassed) {
       throw new CliError(
@@ -449,6 +510,15 @@ function createDefaultDependencies(
         "credentialed_build_refused",
         `${config.path} sets build.command, which would run with the API token; use the package.json "build" script`,
         EXIT_CODES.FORBIDDEN,
+      );
+    }
+    const routeViolations = validateWranglerRoutes(config, app, manifest);
+    if (routeViolations.length > 0) {
+      throw new CliError(
+        "wrangler_route_mismatch",
+        `Wrangler route/exposure config violates manifest for "${app.id}": ${routeViolations.join("; ")}`,
+        EXIT_CODES.FORBIDDEN,
+        routeViolations,
       );
     }
     return { appDir, fleetRoot, configPath: config.path, workerName };

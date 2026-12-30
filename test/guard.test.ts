@@ -14,6 +14,7 @@ import {
   loadWranglerConfig,
   type PlanDigestInput,
   validateManifest,
+  validateWranglerRoutes,
   verifyAccessPolicy,
   verifySingleAccountToken,
 } from "../packages/cli/src/index.js";
@@ -414,12 +415,91 @@ describe("Wrangler config discovery", () => {
   });
 });
 
+describe("validateWranglerRoutes", () => {
+  const fleet = makeFleet();
+  const app = firstApp(fleet);
+  const load = (config: Record<string, unknown>) => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "wrangler.json"), JSON.stringify({ name: "acme-portal", ...config }));
+    const loaded = loadWranglerConfig(dir);
+    if (!loaded) throw new Error("expected config");
+    return loaded;
+  };
+  const validCustom = {
+    workers_dev: false,
+    preview_urls: false,
+    routes: [{ pattern: app.hostname, custom_domain: true }],
+    assets: { directory: "./public", binding: "ASSETS", run_worker_first: true },
+  };
+
+  it("accepts exact custom-domain config and full-host zone route", () => {
+    expect(validateWranglerRoutes(load(validCustom), app, fleet)).toEqual([]);
+    expect(
+      validateWranglerRoutes(load({ ...validCustom, routes: [`${app.hostname}/*`] }), app, fleet),
+    ).toEqual([]);
+  });
+
+  it("rejects extra domains, wildcards, partial routes, workers_dev, preview_urls, and missing run_worker_first", () => {
+    for (const [label, override, expected] of [
+      ["extra domain", { routes: [{ pattern: "other.acme.example.com", custom_domain: true }] }, "other."],
+      ["wildcard", { routes: ["*.acme.example.com/*"] }, "wildcard"],
+      ["empty routes", { routes: [] }, "requires a route"],
+      ["partial path only", { routes: [`${app.hostname}/api/*`] }, "full-host"],
+      ["workers_dev true", { workers_dev: true }, "workers_dev must be explicitly set to false"],
+      ["preview_urls true", { preview_urls: true }, "preview_urls must be explicitly set to false"],
+    ] as const) {
+      const issues = validateWranglerRoutes(load({ ...validCustom, ...override }), app, fleet);
+      expect(issues.join("; "), label).toContain(expected);
+    }
+    const staticApp = { ...app, kind: "gated-static" as const };
+    const staticIssues = validateWranglerRoutes(
+      load({ ...validCustom, assets: { directory: "./public", run_worker_first: false } }),
+      staticApp,
+      fleet,
+    );
+    expect(staticIssues.join("; "), "run_worker_first false").toContain("run_worker_first");
+  });
+
+  it("enforces workers-dev mode symmetrically", () => {
+    const workersDevHost = "acme-portal.acme-team.workers.dev";
+    const wdFleet = makeFleet({ mode: "workers-dev", apps: [{ ...app, hostname: workersDevHost }] });
+    const wdApp = firstApp(wdFleet);
+    expect(validateWranglerRoutes(load({ workers_dev: true, preview_urls: false }), wdApp, wdFleet)).toEqual(
+      [],
+    );
+    expect(
+      validateWranglerRoutes(load({ workers_dev: false, preview_urls: false }), wdApp, wdFleet).join("; "),
+    ).toContain("workers_dev must be true");
+    expect(
+      validateWranglerRoutes(
+        load({
+          workers_dev: true,
+          preview_urls: false,
+          routes: [{ pattern: "extra.acme.example.com", custom_domain: true }],
+        }),
+        wdApp,
+        wdFleet,
+      ).join("; "),
+    ).toContain("custom routes are not allowed");
+  });
+});
+
 describe("collectPlanContext", () => {
-  function setup(files: Record<string, string>) {
+  function setup(files: Record<string, string>, wranglerOverride?: Record<string, unknown>) {
     const dir = tempDir();
     const appDir = join(dir, "apps/portal");
     mkdirSync(appDir, { recursive: true });
-    writeFileSync(join(appDir, "wrangler.json"), '{ "name": "acme-portal" }');
+    writeFileSync(
+      join(appDir, "wrangler.json"),
+      JSON.stringify({
+        name: "acme-portal",
+        workers_dev: false,
+        preview_urls: false,
+        routes: [{ pattern: "portal.acme.example.com", custom_domain: true }],
+        d1_databases: [{ binding: "DB", database_name: "acme-portal-db", database_id: "local" }],
+        ...wranglerOverride,
+      }),
+    );
     for (const [name, content] of Object.entries(files)) {
       mkdirSync(join(appDir, "migrations"), { recursive: true });
       writeFileSync(join(appDir, "migrations", name), content);
@@ -486,5 +566,53 @@ describe("collectPlanContext", () => {
 
     writeFileSync(join(appDir, "migrations/0001.sql"), "DROP TABLE something_else;");
     expect(collect().unknownReasons.join()).toContain("0001.sql was changed or removed");
+  });
+
+  it("flags missing, duplicate, binding-alias, and custom-pattern D1 configs as incomplete", () => {
+    const missing = setup(
+      { "0001.sql": "CREATE TABLE a (id TEXT);" },
+      { d1_databases: [{ binding: "DB", database_name: "other-db", database_id: "local" }] },
+    ).collect();
+    expect(missing.migrationDiscoveryIncomplete).toBe(true);
+    expect(missing.unknownReasons.join()).toContain("not declared");
+
+    const duplicate = setup(
+      { "0001.sql": "CREATE TABLE a (id TEXT);" },
+      {
+        d1_databases: [
+          { binding: "DB1", database_name: "acme-portal-db", database_id: "1" },
+          { binding: "DB2", database_name: "acme-portal-db", database_id: "2" },
+        ],
+      },
+    ).collect();
+    expect(duplicate.migrationDiscoveryIncomplete).toBe(true);
+    expect(duplicate.unknownReasons.join()).toContain("multiple");
+
+    const bindingAlias = setup(
+      { "0001.sql": "CREATE TABLE a (id TEXT);" },
+      {
+        d1_databases: [
+          { binding: "acme-portal-db", database_name: "other-db", database_id: "1", migrations_dir: "alt" },
+        ],
+      },
+    ).collect();
+    expect(bindingAlias.migrationDiscoveryIncomplete).toBe(true);
+    expect(bindingAlias.unknownReasons.join()).toContain("matched only by binding name");
+
+    const pattern = setup(
+      { "0001.sql": "CREATE TABLE a (id TEXT);" },
+      {
+        d1_databases: [
+          {
+            binding: "DB",
+            database_name: "acme-portal-db",
+            database_id: "local",
+            migrations_pattern: "**/*.sql",
+          },
+        ],
+      },
+    ).collect();
+    expect(pattern.migrationDiscoveryIncomplete).toBe(true);
+    expect(pattern.unknownReasons.join()).toContain("migrations_pattern");
   });
 });
